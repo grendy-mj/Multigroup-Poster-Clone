@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FB Poster</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <img src="icons/icon-48.png" width="28" height="28" alt="" class="brand-icon">
+        <div class="brand-text">
+          <h1>FB Poster</h1>
+          <span class="daily-meta" id="daily-meta">0 posted today</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" class="icon-btn" id="btn-history" title="Post history" aria-label="Post history">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+            <path d="M3 3v5h5"/>
+            <path d="M12 7v5l3 2"/>
+          </svg>
+        </button>
+        <button type="button" class="icon-btn" id="btn-options" title="Settings" aria-label="Settings">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+        <button type="button" class="icon-btn" id="btn-help" title="Help and Spintax guide" aria-label="Help and Spintax guide">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2-3 4"/>
+            <line x1="12" y1="17" x2="12.01" y2="17"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Workspace views">
+      <button type="button" class="tab is-active" id="tab-content" role="tab" aria-selected="true" aria-controls="panel-content">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 20h9"/>
+          <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+        </svg>
+        <span>Content</span>
+      </button>
+      <button type="button" class="tab" id="tab-queue" role="tab" aria-selected="false" aria-controls="panel-queue">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="18" rx="2"/>
+          <line x1="16" y1="2" x2="16" y2="6"/>
+          <line x1="8" y1="2" x2="8" y2="6"/>
+          <line x1="3" y1="10" x2="21" y2="10"/>
+        </svg>
+        <span>Queue</span>
+        <span class="tab-count" id="queue-count" hidden>0</span>
+      </button>
+    </nav>
+
+    <div class="notice" id="notice" role="status" aria-live="polite" hidden></div>
+
+    <main class="main">
+      <!-- CONTENT TAB -->
+      <section id="panel-content" class="panel" role="tabpanel" aria-labelledby="tab-content">
+        <div class="active-run" id="active-run" hidden>
+          <div class="active-run-top">
+            <div>
+              <strong id="active-run-title">Posting in progress</strong>
+              <div class="active-run-sub" id="active-run-sub">Preparing...</div>
+            </div>
+            <button type="button" class="btn-stop" id="btn-stop-run">Stop</button>
+          </div>
+          <div class="progress-track" aria-hidden="true">
+            <div class="progress-bar" id="active-run-bar"></div>
+          </div>
+          <div class="run-log" id="active-run-log" aria-label="Per-group status log"></div>
+        </div>
+
+        <div class="groups-row">
+          <button type="button" class="group-picker" id="btn-add-groups">
+            <span class="group-picker-lead">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+                <circle cx="9" cy="7" r="4"/>
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+              </svg>
+              <span id="groups-summary" class="groups-summary">No groups selected</span>
+            </span>
+            <span class="group-picker-chip">Add groups</span>
+          </button>
+          <button type="button" class="btn-setup-list" id="btn-setup-list">+ Setup List</button>
+        </div>
+
+        <div class="composer">
+          <div class="composer-toolbar">
+            <div class="fmt-group" role="group" aria-label="Text formatting">
+              <button type="button" class="fmt-btn" data-fmt="bold" title="Bold (Unicode)" aria-label="Bold"><strong>B</strong></button>
+              <button type="button" class="fmt-btn" data-fmt="italic" title="Italic (Unicode)" aria-label="Italic"><em>I</em></button>
+              <button type="button" class="fmt-btn" data-fmt="underline" title="Underline (Unicode)" aria-label="Underline"><span class="u-glyph">U</span></button>
+              <button type="button" class="fmt-btn" data-fmt="h1" title="Heading 1 (Unicode uppercase bold)" aria-label="Heading 1">H1</button>
+              <button type="button" class="fmt-btn" data-fmt="h2" title="Heading 2 (Unicode bold)" aria-label="Heading 2">H2</button>
+              <button type="button" class="fmt-btn" data-fmt="bullet" title="Bullet list" aria-label="Bullet list">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                  <line x1="9" y1="6" x2="20" y2="6"/><line x1="9" y1="12" x2="20" y2="12"/><line x1="9" y1="18" x2="20" y2="18"/>
+                  <circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>
+                </svg>
+              </button>
+              <button type="button" class="fmt-btn" data-fmt="number" title="Numbered list" aria-label="Numbered list">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                  <line x1="10" y1="6" x2="21" y2="6"/><line x1="10" y1="12" x2="21" y2="12"/><line x1="10" y1="18" x2="21" y2="18"/>
+                  <path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/>
+                </svg>
+              </button>
+            </div>
+            <div class="tool-right">
+              <button type="button" class="pill-btn" id="btn-add-version">+ Version</button>
+              <button type="button" class="pill-btn pill-btn-accent" id="btn-open-spintax">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/>
+                  <polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/>
+                  <line x1="4" y1="4" x2="9" y2="9"/>
+                </svg>
+                <span>Spintax</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="version-bar" id="version-bar" hidden></div>
+
+          <label for="post-text" class="sr-only">Post text</label>
+          <textarea
+            id="post-text"
+            class="composer-input"
+            placeholder="Write your group post here. Use {Option A|Option B} or the Spintax button to vary text per group."
+          ></textarea>
+
+          <div class="image-strip" id="image-strip" hidden>
+            <div class="image-thumbs" id="image-thumbs"></div>
+            <div class="image-strip-meta">
+              <span id="image-count">0 images</span>
+              <button type="button" class="pill-btn" id="btn-image-mode" hidden>All images</button>
+              <button type="button" class="pill-btn btn-danger-outline" id="btn-clear-images">Clear</button>
+            </div>
+          </div>
+
+          <input type="file" id="image-input" accept="image/*" multiple hidden>
+
+          <div class="composer-footer">
+            <div class="composer-footer-left">
+              <button type="button" class="pill-btn" id="btn-open-templates">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+                </svg>
+                <span>Templates</span>
+              </button>
+              <span class="composer-hint" id="composer-hint">Choose groups to post to</span>
+            </div>
+            <div class="composer-footer-right">
+              <button type="button" class="icon-btn icon-btn-sm" id="btn-add-image" title="Attach images" aria-label="Attach images">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+                  <circle cx="8.5" cy="8.5" r="1.5"/>
+                  <polyline points="21 15 16 10 5 21"/>
+                </svg>
+              </button>
+              <div class="emoji-anchor">
+                <button type="button" class="icon-btn icon-btn-sm" id="btn-emoji" title="Insert emoji" aria-label="Insert emoji" aria-expanded="false">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9"/>
+                    <path d="M8 14s1.5 2 4 2 4-2 4-2"/>
+                    <line x1="9" y1="9" x2="9.01" y2="9"/>
+                    <line x1="15" y1="9" x2="15.01" y2="9"/>
+                  </svg>
+                </button>
+                <div class="emoji-popover" id="emoji-popover" hidden role="menu" aria-label="Quick emojis"></div>
+              </div>
+              <button type="button" class="pill-btn" id="btn-preview" title="Preview Spintax variations">Preview</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="accordion-card">
+          <button type="button" class="accordion-toggle" id="btn-toggle-comment" aria-expanded="false" aria-controls="comment-body">
+            <span class="accordion-lead">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+              </svg>
+              <span>Add first comment</span>
+            </span>
+            <span class="accordion-plus" id="comment-plus" aria-hidden="true">+</span>
+          </button>
+          <div class="accordion-body" id="comment-body" hidden>
+            <label for="first-comment" class="field-label">Comment posted after the group post (supports Spintax)</label>
+            <textarea id="first-comment" class="compact-textarea" placeholder="Optional link, contact note, or follow-up comment"></textarea>
+          </div>
+        </div>
+
+        <div class="accordion-card">
+          <button type="button" class="accordion-toggle" id="btn-toggle-protection" aria-expanded="false" aria-controls="protection-body">
+            <span class="accordion-lead">Protection</span>
+            <span class="protection-value">
+              <span class="prot-dot" id="prot-dot"></span>
+              <span id="prot-label">Balanced</span>
+              <span class="prot-desc" id="prot-desc">30-90s</span>
+            </span>
+          </button>
+          <div class="accordion-body" id="protection-body" hidden>
+            <div class="protection-grid" role="radiogroup" aria-label="Delay preset">
+              <button type="button" class="prot-option" data-prot="instant" role="radio" aria-checked="false">
+                <span class="prot-opt-title"><span class="prot-dot dot-instant"></span>Instant</span>
+                <span class="prot-opt-sub">5-10s delay</span>
+              </button>
+              <button type="button" class="prot-option is-selected" data-prot="balanced" role="radio" aria-checked="true">
+                <span class="prot-opt-title"><span class="prot-dot dot-balanced"></span>Balanced</span>
+                <span class="prot-opt-sub">30-90s random</span>
+              </button>
+              <button type="button" class="prot-option" data-prot="safe" role="radio" aria-checked="false">
+                <span class="prot-opt-title"><span class="prot-dot dot-safe"></span>Safe</span>
+                <span class="prot-opt-sub">90-210s random</span>
+              </button>
+              <button type="button" class="prot-option" data-prot="custom" role="radio" aria-checked="false">
+                <span class="prot-opt-title"><span class="prot-dot dot-custom"></span>Custom</span>
+                <span class="prot-opt-sub">10-300s + jitter</span>
+              </button>
+            </div>
+
+            <div class="custom-delay-box" id="custom-delay-box" hidden>
+              <div class="mini-grid-3">
+                <div>
+                  <label for="custom-min-sec" class="field-label">Min (s)</label>
+                  <input type="number" id="custom-min-sec" class="text-input compact-input" min="10" max="300" step="5">
+                </div>
+                <div>
+                  <label for="custom-max-sec" class="field-label">Max (s)</label>
+                  <input type="number" id="custom-max-sec" class="text-input compact-input" min="10" max="300" step="5">
+                </div>
+                <div>
+                  <label for="custom-jitter-sec" class="field-label">Jitter (s)</label>
+                  <input type="number" id="custom-jitter-sec" class="text-input compact-input" min="0" max="60" step="5">
+                </div>
+              </div>
+            </div>
+
+            <label class="inline-check">
+              <input type="checkbox" id="shuffle-groups">
+              <span>Shuffle group order before each run</span>
+            </label>
+            <div class="pacing-meta" id="pacing-meta">Volume slowdown &amp; batch pauses managed in Settings.</div>
+          </div>
+        </div>
+
+        <div class="footer-actions">
+          <button type="button" class="btn-primary" id="btn-publish">Publish Now</button>
+          <button type="button" class="btn-secondary" id="btn-open-schedule">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"/>
+              <polyline points="12 7 12 12 15 14"/>
+            </svg>
+            <span>Set Schedule</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- QUEUE TAB -->
+      <section id="panel-queue" class="panel" role="tabpanel" aria-labelledby="tab-queue" hidden>
+        <div class="queue-header">
+          <h2>Scheduled &amp; Recent Runs</h2>
+          <button type="button" class="pill-btn" id="btn-clear-done">Clear done</button>
+        </div>
+        <div id="queue-list" class="queue-list"></div>
+        <div id="queue-empty" class="empty-card" hidden>
+          <strong>Queue is empty</strong>
+          <p>Use Set Schedule on the Content tab to queue a post for later or repeat it daily, weekly, or monthly.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: TEMPLATES -->
+  <div class="modal-backdrop" id="modal-templates" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="tpl-title">
+      <div class="modal-head">
+        <div class="modal-head-info">
+          <div class="modal-badge" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+            </svg>
+          </div>
+          <div>
+            <h2 id="tpl-title">Templates</h2>
+            <p class="modal-sub">Save a post you use often. Load it back in one tap.</p>
+          </div>
+        </div>
+        <button type="button" class="icon-btn icon-btn-sm" data-close-modal="modal-templates" aria-label="Close templates">&times;</button>
+      </div>
+      <div class="save-box">
+        <label for="tpl-name" class="field-label">Save this post</label>
+        <div class="save-row">
+          <input type="text" id="tpl-name" class="text-input" placeholder="Name (optional)">
+          <button type="button" class="btn-primary btn-compact" id="btn-save-template">Save</button>
+        </div>
+      </div>
+      <div id="templates-list" class="templates-list"></div>
+      <div id="templates-empty" class="empty-card empty-dashed" hidden>
+        <strong>No templates yet</strong>
+        <p>Write a post in Content, then save it here for quick reuse.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: VARIATION BUILDER (SPINTAX) -->
+  <div class="modal-backdrop" id="modal-spintax" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="spin-title">
+      <div class="modal-head">
+        <div class="modal-head-info">
+          <div class="modal-badge" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/>
+              <polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/>
+              <line x1="4" y1="4" x2="9" y2="9"/>
+            </svg>
+          </div>
+          <div>
+            <h2 id="spin-title">Variation Builder</h2>
+            <p class="modal-sub">Create text variations with Spintax</p>
+          </div>
+        </div>
+        <div class="modal-head-actions">
+          <select id="wordset-select" class="mini-select" aria-label="Load saved word set">
+            <option value="">Word sets</option>
+          </select>
+          <button type="button" class="pill-btn pill-btn-accent" id="btn-save-wordset">Save</button>
+          <button type="button" class="icon-btn icon-btn-sm" data-close-modal="modal-spintax" aria-label="Close variation builder">&times;</button>
+        </div>
+      </div>
+
+      <div class="info-box">
+        One option is chosen randomly per group when posting.
+        <div class="example-row">
+          <span>Example:</span>
+          <code>{fast|quick|rapid}</code>
+        </div>
+      </div>
+
+      <div id="spin-options" class="spin-options"></div>
+      <button type="button" class="btn-dashed" id="btn-add-spin-option">+ Add option</button>
+
+      <button type="button" class="btn-primary btn-full" id="btn-insert-variation" disabled>Insert variation</button>
+      <div class="shortcut-hints">
+        <span><kbd>Enter</kbd> add</span>
+        <span><kbd>Ctrl</kbd>+<kbd>Enter</kbd> insert</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: GROUPS & SETUP LIST -->
+  <div class="modal-backdrop" id="modal-groups" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="groups-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="groups-title">Groups &amp; Lists</h2>
+          <p class="modal-sub">Paste Facebook group URLs or scan links from your open Facebook tab.</p>
+        </div>
+        <button type="button" class="icon-btn icon-btn-sm" data-close-modal="modal-groups" aria-label="Close groups">&times;</button>
+      </div>
+
+      <div class="list-switcher">
+        <label for="group-list-select" class="field-label">Saved list</label>
+        <div class="save-row">
+          <select id="group-list-select" class="text-input"></select>
+          <button type="button" class="pill-btn btn-danger-outline" id="btn-delete-list" title="Delete selected list">Delete</button>
+        </div>
+      </div>
+
+      <div class="save-box">
+        <label for="list-name-input" class="field-label">List name (to save as a reusable list)</label>
+        <input type="text" id="list-name-input" class="text-input" placeholder="e.g. Local Marketplace Groups">
+      </div>
+
+      <label for="groups-textarea" class="field-label">Group URLs (one per line)</label>
+      <textarea id="groups-textarea" class="groups-textarea" placeholder="https://www.facebook.com/groups/your-group/"></textarea>
+      <div class="field-meta" id="groups-validation">0 valid groups</div>
+      <input type="file" id="csv-import-input" accept=".csv,.txt,.tsv" hidden>
+
+      <div class="modal-actions-row-3">
+        <button type="button" class="btn-secondary btn-compact" id="btn-scan-groups">Scan FB tab</button>
+        <button type="button" class="btn-secondary btn-compact" id="btn-import-csv">Import CSV</button>
+        <button type="button" class="btn-primary btn-compact" id="btn-save-groups">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: PLANNING & FREQUENCY -->
+  <div class="modal-backdrop" id="modal-schedule" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="sched-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="sched-title">Planning &amp; Frequency</h2>
+        </div>
+        <button type="button" class="icon-btn icon-btn-sm" data-close-modal="modal-schedule" aria-label="Close schedule">&times;</button>
+      </div>
+
+      <div class="field-label sched-upper">Repeat</div>
+      <div class="seg-group" role="radiogroup" aria-label="Repeat frequency">
+        <button type="button" class="seg-btn is-active" data-repeat="none" role="radio" aria-checked="true">Once</button>
+        <button type="button" class="seg-btn" data-repeat="daily" role="radio" aria-checked="false">Daily</button>
+        <button type="button" class="seg-btn" data-repeat="weekly" role="radio" aria-checked="false">Weekly</button>
+        <button type="button" class="seg-btn" data-repeat="monthly" role="radio" aria-checked="false">Monthly</button>
+      </div>
+
+      <label for="sched-date" class="field-label sched-upper">Select date</label>
+      <input type="date" id="sched-date" class="text-input sched-input">
+
+      <div class="sched-start-row">
+        <div>
+          <label for="sched-time" class="field-label sched-upper">Start at</label>
+          <input type="time" id="sched-time" class="text-input sched-input">
+        </div>
+        <button type="button" class="btn-primary sched-submit" id="btn-confirm-schedule">Set Schedule</button>
+      </div>
+
+      <label class="inline-check natural-check">
+        <input type="checkbox" id="sched-natural">
+        <span><strong>Natural start time</strong> Starts up to 15 minutes after the time you chose, a different minute each day. Never earlier.</span>
+      </label>
+
+      <div class="tz-note" id="sched-tz">All times are in your local timezone.</div>
+
+      <div class="next-run-pill" id="sched-next-run">Next run: -</div>
+
+      <p class="wake-note">Keep Chrome open. In the hour before, FB Poster keeps the system awake, but a closed lid or shut-down computer still stops the post.</p>
+    </div>
+  </div>
+
+  <!-- MODAL: PRE-FLIGHT CHECK -->
+  <div class="modal-backdrop" id="modal-preflight" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="preflight-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="preflight-title">Pre-Flight Check</h2>
+          <p class="modal-sub">A few things worth checking before starting this run.</p>
+        </div>
+        <button type="button" class="icon-btn icon-btn-sm" data-close-modal="modal-preflight" aria-label="Close pre-flight check">&times;</button>
+      </div>
+      <div id="preflight-warnings" class="preflight-list"></div>
+      <div class="modal-actions-row">
+        <button type="button" class="btn-secondary" data-close-modal="modal-preflight">Go back</button>
+        <button type="button" class="btn-primary" id="btn-preflight-proceed">Publish anyway</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: HISTORY -->
+  <div class="modal-backdrop" id="modal-history" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="hist-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="hist-title">Post History</h2>
+          <p class="modal-sub">Grouped by date and stored locally in this browser.</p>
+        </div>
+        <button type="button" class="icon-btn icon-btn-sm" data-close-modal="modal-history" aria-label="Close history">&times;</button>
+      </div>
+      <div class="history-toolbar">
+        <select id="history-filter" class="mini-select" aria-label="Filter history">
+          <option value="all">All</option>
+          <option value="ok">Posted</option>
+          <option value="failed">Failed</option>
+        </select>
+        <div class="history-toolbar-right">
+          <button type="button" class="pill-btn btn-danger-outline" id="btn-remove-failing" title="Remove groups that failed repeatedly">Remove failing</button>
+          <button type="button" class="pill-btn" id="btn-export-history">Export CSV</button>
+          <button type="button" class="pill-btn btn-danger-outline" id="btn-clear-history">Clear</button>
+        </div>
+      </div>
+      <div id="history-list" class="history-list"></div>
+      <div id="history-empty" class="empty-card" hidden>
+        <strong>No history yet</strong>
+        <p>Completed group posts will show up here.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: PREVIEW -->
+  <div class="modal-backdrop" id="modal-preview" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="prev-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="prev-title">Variation Preview</h2>
+          <p class="modal-sub">Three sample outputs using your current versions and Spintax.</p>
+        </div>
+        <button type="button" class="icon-btn icon-btn-sm" data-close-modal="modal-preview" aria-label="Close preview">&times;</button>
+      </div>
+      <div id="preview-list" class="preview-list"></div>
+      <div class="modal-actions-row">
+        <button type="button" class="btn-secondary" id="btn-reroll-preview">Roll again</button>
+        <button type="button" class="btn-primary" data-close-modal="modal-preview">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: HELP -->
+  <div class="modal-backdrop" id="modal-help" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="help-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="help-title">Quick Guide</h2>
+          <p class="modal-sub">How FB Poster runs in your logged-in Facebook session.</p>
+        </div>
+        <button type="button" class="icon-btn icon-btn-sm" data-close-modal="modal-help" aria-label="Close help">&times;</button>
+      </div>
+      <div class="help-content">
+        <h3>1. Add groups</h3>
+        <p>Open <strong>Add groups</strong> to paste Facebook group URLs or scan links from your open Facebook tab. Use <strong>+ Setup List</strong> to save reusable lists.</p>
+        <h3>2. Write with variations</h3>
+        <p>Use <strong>{Hello|Hi|Hey}</strong> or the <strong>Spintax</strong> builder to randomize wording per group. Add extra tabs with <strong>+ Version</strong> to rotate whole posts.</p>
+        <h3>3. Formatting on Facebook</h3>
+        <p>B / I / U / H1 / H2 convert selected text to Unicode styles because Facebook group composers strip HTML formatting.</p>
+        <h3>4. Protection &amp; limits</h3>
+        <p>Pick <strong>Instant</strong> (5-10s), <strong>Balanced</strong> (30-90s), or <strong>Safe</strong> (90-210s) delay. Configure your daily limit in Settings.</p>
+        <h3>5. Current limits</h3>
+        <p>Media uploads, Buy &amp; Sell listings, and AI/MCP connectors are planned next and not included yet.</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="shared.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

@@ -1,0 +1,1373 @@
+/* FB Poster side panel controller.
+   Manages Content/Queue tabs, post versions, Unicode formatting,
+   Templates, Variation Builder (Spintax + Word sets), Groups/Setup Lists,
+   Protection presets, Scheduling, History, and live run status. */
+(function () {
+  'use strict';
+
+  const EMOJIS = [
+    '👋', '🔥', '✅', '⭐', '📢', '🎉',
+    '💼', '🏠', '🚗', '📱', '💰', '📍',
+    '👉', '👇', '💬', '📩', '🕒', '✨',
+    '😊', '🙌', '👍', '❤️', '🙏', '🎯',
+  ];
+
+  const MAX_IMAGES = 6;
+  const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+  // Runtime UI state (all persistent state lives in chrome.storage.local).
+  let versions = [''];
+  let activeVersionIdx = 0;
+  let draftImages = [];
+  let imageMode = 'all'; // 'all' | 'random'
+  let activeGroups = [];
+  let groupLists = [];
+  let activeListId = '';
+  let protection = 'balanced';
+  let settingsCache = { ...FBP.DEFAULT_SETTINGS };
+  let schedRepeat = 'none';
+  let pendingPreFlightJob = null;
+  let lastSelection = { start: 0, end: 0 };
+  let spinOptions = ['', ''];
+  let openModalId = null;
+  let noticeTimer = null;
+
+  const $ = (id) => document.getElementById(id);
+
+  const els = {
+    dailyMeta: $('daily-meta'),
+    notice: $('notice'),
+    tabContent: $('tab-content'),
+    tabQueue: $('tab-queue'),
+    panelContent: $('panel-content'),
+    panelQueue: $('panel-queue'),
+    queueCount: $('queue-count'),
+    activeRun: $('active-run'),
+    activeRunTitle: $('active-run-title'),
+    activeRunSub: $('active-run-sub'),
+    activeRunBar: $('active-run-bar'),
+    activeRunLog: $('active-run-log'),
+    groupsSummary: $('groups-summary'),
+    composerHint: $('composer-hint'),
+    versionBar: $('version-bar'),
+    postText: $('post-text'),
+    firstComment: $('first-comment'),
+    commentBody: $('comment-body'),
+    commentPlus: $('comment-plus'),
+    btnToggleComment: $('btn-toggle-comment'),
+    protectionBody: $('protection-body'),
+    btnToggleProtection: $('btn-toggle-protection'),
+    protDot: $('prot-dot'),
+    protLabel: $('prot-label'),
+    protDesc: $('prot-desc'),
+    customDelayBox: $('custom-delay-box'),
+    customMinSec: $('custom-min-sec'),
+    customMaxSec: $('custom-max-sec'),
+    customJitterSec: $('custom-jitter-sec'),
+    shuffleGroups: $('shuffle-groups'),
+    pacingMeta: $('pacing-meta'),
+    emojiPopover: $('emoji-popover'),
+    btnEmoji: $('btn-emoji'),
+    imageInput: $('image-input'),
+    imageStrip: $('image-strip'),
+    imageThumbs: $('image-thumbs'),
+    imageCount: $('image-count'),
+    btnImageMode: $('btn-image-mode'),
+    btnClearImages: $('btn-clear-images'),
+    queueList: $('queue-list'),
+    queueEmpty: $('queue-empty'),
+    tplName: $('tpl-name'),
+    templatesList: $('templates-list'),
+    templatesEmpty: $('templates-empty'),
+    wordsetSelect: $('wordset-select'),
+    spinOptions: $('spin-options'),
+    btnInsertVariation: $('btn-insert-variation'),
+    groupListSelect: $('group-list-select'),
+    listNameInput: $('list-name-input'),
+    groupsTextarea: $('groups-textarea'),
+    groupsValidation: $('groups-validation'),
+    btnDeleteList: $('btn-delete-list'),
+    csvImportInput: $('csv-import-input'),
+    schedDate: $('sched-date'),
+    schedTime: $('sched-time'),
+    schedNatural: $('sched-natural'),
+    schedTz: $('sched-tz'),
+    schedNextRun: $('sched-next-run'),
+    preflightWarnings: $('preflight-warnings'),
+    historyFilter: $('history-filter'),
+    btnRemoveFailing: $('btn-remove-failing'),
+    historyList: $('history-list'),
+    historyEmpty: $('history-empty'),
+    previewList: $('preview-list'),
+  };
+
+  /* ---------- notices ---------- */
+  function showNotice(message, kind = 'info') {
+    els.notice.textContent = message;
+    els.notice.className = 'notice' + (kind === 'err' ? ' is-err' : kind === 'ok' ? ' is-ok' : '');
+    els.notice.hidden = false;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { els.notice.hidden = true; }, 4000);
+  }
+
+  /* ---------- tabs ---------- */
+  function switchTab(tab) {
+    const isContent = tab === 'content';
+    els.tabContent.classList.toggle('is-active', isContent);
+    els.tabContent.setAttribute('aria-selected', String(isContent));
+    els.tabQueue.classList.toggle('is-active', !isContent);
+    els.tabQueue.setAttribute('aria-selected', String(!isContent));
+    els.panelContent.hidden = !isContent;
+    els.panelQueue.hidden = isContent;
+    if (!isContent) renderQueue();
+  }
+
+  /* ---------- modals ---------- */
+  function openModal(id) {
+    if (openModalId) closeModal(openModalId);
+    const el = $(id);
+    if (!el) return;
+    el.hidden = false;
+    openModalId = id;
+    const focusable = el.querySelector('input, textarea, select, button');
+    if (focusable) focusable.focus();
+  }
+
+  function closeModal(id) {
+    const el = $(id);
+    if (!el) return;
+    el.hidden = true;
+    if (openModalId === id) openModalId = null;
+  }
+
+  /* ---------- versions ---------- */
+  function syncActiveVersionFromInput() {
+    versions[activeVersionIdx] = els.postText.value;
+  }
+
+  function renderVersions() {
+    if (versions.length <= 1) {
+      els.versionBar.hidden = true;
+      els.versionBar.innerHTML = '';
+      return;
+    }
+    els.versionBar.hidden = false;
+    els.versionBar.innerHTML = '';
+    versions.forEach((_, idx) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'ver-chip' + (idx === activeVersionIdx ? ' is-active' : '');
+      chip.textContent = `Version ${idx + 1}`;
+      chip.addEventListener('click', () => {
+        syncActiveVersionFromInput();
+        activeVersionIdx = idx;
+        els.postText.value = versions[activeVersionIdx] || '';
+        renderVersions();
+        els.postText.focus();
+      });
+
+      const del = document.createElement('span');
+      del.className = 'ver-del';
+      del.setAttribute('role', 'button');
+      del.setAttribute('aria-label', `Remove version ${idx + 1}`);
+      del.tabIndex = 0;
+      del.textContent = '×';
+      const removeIt = (e) => {
+        e.stopPropagation();
+        syncActiveVersionFromInput();
+        versions.splice(idx, 1);
+        if (activeVersionIdx >= versions.length) activeVersionIdx = versions.length - 1;
+        els.postText.value = versions[activeVersionIdx] || '';
+        renderVersions();
+      };
+      del.addEventListener('click', removeIt);
+      del.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); removeIt(e); }
+      });
+      chip.appendChild(del);
+      els.versionBar.appendChild(chip);
+    });
+  }
+
+  function insertAtCursor(snippet) {
+    const start = els.postText.selectionStart ?? lastSelection.start;
+    const end = els.postText.selectionEnd ?? lastSelection.end;
+    const val = els.postText.value;
+    els.postText.value = val.slice(0, start) + snippet + val.slice(end);
+    const nextPos = start + snippet.length;
+    els.postText.focus();
+    els.postText.setSelectionRange(nextPos, nextPos);
+    lastSelection = { start: nextPos, end: nextPos };
+    syncActiveVersionFromInput();
+  }
+
+  /* ---------- formatting ---------- */
+  function applyFormatting(mode) {
+    const start = els.postText.selectionStart;
+    const end = els.postText.selectionEnd;
+    const val = els.postText.value;
+    if (start === end && (mode === 'bullet' || mode === 'number')) {
+      const prefix = mode === 'bullet' ? '• ' : '1. ';
+      insertAtCursor(prefix);
+      return;
+    }
+    if (start === end) {
+      showNotice('Select some text first, then click a formatting button.');
+      return;
+    }
+    const selected = val.slice(start, end);
+    const formatted = FBP.formatUnicode(selected, mode);
+    els.postText.value = val.slice(0, start) + formatted + val.slice(end);
+    els.postText.focus();
+    els.postText.setSelectionRange(start, start + formatted.length);
+    syncActiveVersionFromInput();
+  }
+
+  /* ---------- emoji picker ---------- */
+  function buildEmojiPicker() {
+    els.emojiPopover.innerHTML = '';
+    for (const emoji of EMOJIS) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'emoji-item';
+      b.textContent = emoji;
+      b.setAttribute('aria-label', `Insert ${emoji}`);
+      b.addEventListener('click', () => {
+        insertAtCursor(emoji);
+        els.emojiPopover.hidden = true;
+        els.btnEmoji.setAttribute('aria-expanded', 'false');
+      });
+      els.emojiPopover.appendChild(b);
+    }
+  }
+
+  /* ---------- protection presets ---------- */
+  function renderProtection() {
+    const preset = FBP.PROTECTION[protection] || FBP.PROTECTION.balanced;
+    const bounds = FBP.resolveDelayBounds(protection, settingsCache);
+    els.protLabel.textContent = preset.label;
+    els.protDesc.textContent = `${bounds.minSec}-${bounds.maxSec}s`;
+    els.protDot.className = `prot-dot dot-${preset.id}`;
+    els.customDelayBox.hidden = preset.id !== 'custom';
+    els.customMinSec.value = String(settingsCache.customMinSec ?? 30);
+    els.customMaxSec.value = String(settingsCache.customMaxSec ?? 120);
+    els.customJitterSec.value = String(settingsCache.jitterSec ?? 15);
+    els.shuffleGroups.checked = Boolean(settingsCache.shuffleGroups);
+
+    const bpEvery = Number(settingsCache.batchPauseEvery) || 0;
+    const bpMin = Number(settingsCache.batchPauseMin) || 2;
+    els.pacingMeta.textContent = bpEvery > 0
+      ? `Batch pause: ${bpMin}-${bpMin + 1.5}m every ${bpEvery} posts. Auto-slows at 15+/25+ daily.`
+      : 'Batch pauses off. Auto-slows at 15+/25+ daily (configurable in Settings).';
+
+    document.querySelectorAll('.prot-option').forEach((btn) => {
+      const selected = btn.dataset.prot === preset.id;
+      btn.classList.toggle('is-selected', selected);
+      btn.setAttribute('aria-checked', String(selected));
+    });
+  }
+
+  async function saveSettingsPatch(patch) {
+    settingsCache = { ...FBP.DEFAULT_SETTINGS, ...(await FBP.get(FBP.STORAGE.settings, {})), ...patch };
+    await FBP.set(FBP.STORAGE.settings, settingsCache);
+  }
+
+  /* ---------- groups & lists ---------- */
+  function renderGroupsSummary() {
+    const listObj = groupLists.find((l) => l.id === activeListId);
+    const count = activeGroups.length;
+    if (count === 0) {
+      els.groupsSummary.textContent = 'No groups selected';
+      els.composerHint.textContent = 'Choose groups to post to';
+    } else {
+      els.groupsSummary.textContent = listObj
+        ? `${listObj.name} (${count})`
+        : `${count} group${count === 1 ? '' : 's'} ready`;
+      els.composerHint.textContent = `Ready for ${count} group${count === 1 ? '' : 's'}`;
+    }
+  }
+
+  function updateGroupsValidation() {
+    const { valid, invalid } = FBP.parseGroupList(els.groupsTextarea.value);
+    els.groupsValidation.textContent = invalid.length
+      ? `${valid.length} valid, ${invalid.length} ignored (invalid URL)`
+      : `${valid.length} valid group${valid.length === 1 ? '' : 's'}`;
+  }
+
+  function renderListSelect() {
+    els.groupListSelect.innerHTML = '';
+    const defaultOpt = document.createElement('option');
+    defaultOpt.value = '';
+    defaultOpt.textContent = 'Default groups';
+    els.groupListSelect.appendChild(defaultOpt);
+    for (const l of groupLists) {
+      const opt = document.createElement('option');
+      opt.value = l.id;
+      opt.textContent = `${l.name} (${l.groups.length})`;
+      els.groupListSelect.appendChild(opt);
+    }
+    els.groupListSelect.value = activeListId || '';
+    els.btnDeleteList.disabled = !activeListId;
+  }
+
+  async function openGroupsModal(focusName = false) {
+    renderListSelect();
+    els.listNameInput.value = '';
+    const listObj = groupLists.find((l) => l.id === activeListId);
+    els.groupsTextarea.value = (listObj ? listObj.groups : activeGroups).join('\n');
+    updateGroupsValidation();
+    openModal('modal-groups');
+    if (focusName) els.listNameInput.focus();
+  }
+
+  async function saveGroupsFromModal() {
+    const { valid, invalid } = FBP.parseGroupList(els.groupsTextarea.value);
+    if (!valid.length) {
+      showNotice('Enter at least one valid Facebook group URL.', 'err');
+      return;
+    }
+    const name = els.listNameInput.value.trim();
+    if (name) {
+      const existing = groupLists.find((l) => l.name.toLowerCase() === name.toLowerCase());
+      if (existing) {
+        existing.groups = valid;
+        activeListId = existing.id;
+      } else {
+        const created = { id: FBP.genId('list'), name, groups: valid };
+        groupLists.push(created);
+        activeListId = created.id;
+      }
+      await FBP.set(FBP.STORAGE.lists, groupLists);
+      await FBP.set(FBP.STORAGE.activeListId, activeListId);
+    } else if (activeListId) {
+      const selected = groupLists.find((l) => l.id === activeListId);
+      if (selected) {
+        selected.groups = valid;
+        await FBP.set(FBP.STORAGE.lists, groupLists);
+      }
+    }
+    activeGroups = valid;
+    await FBP.set(FBP.STORAGE.groups, valid);
+    renderGroupsSummary();
+    closeModal('modal-groups');
+    showNotice(
+      invalid.length
+        ? `Saved ${valid.length} group(s). Skipped ${invalid.length} invalid line(s).`
+        : `Saved ${valid.length} group(s).`,
+      'ok'
+    );
+  }
+
+  async function scanOpenFacebookTab() {
+    const tabs = await chrome.tabs.query({ url: FBP.FB_URL_PATTERNS });
+    const target = tabs.find((t) => t.active) || tabs[0];
+    if (!target) {
+      showNotice('Open a Facebook tab first, then try scanning.', 'err');
+      return;
+    }
+    try {
+      let res = await chrome.tabs.sendMessage(target.id, { type: 'SCAN_GROUPS' }).catch(() => null);
+      if (!res?.ok) {
+        await chrome.scripting.executeScript({ target: { tabId: target.id }, files: ['shared.js', 'content.js'] });
+        res = await chrome.tabs.sendMessage(target.id, { type: 'SCAN_GROUPS' });
+      }
+      if (!res?.ok) throw new Error('No response');
+      if (!res.groups.length) {
+        showNotice('No group links found on that page. Try scrolling facebook.com/groups/joins/.');
+        return;
+      }
+      const existing = FBP.parseGroupList(els.groupsTextarea.value).valid;
+      const merged = Array.from(new Set([...existing, ...res.groups.map((g) => g.url)]));
+      els.groupsTextarea.value = merged.join('\n');
+      updateGroupsValidation();
+      showNotice(`Found ${res.groups.length} group link(s).`, 'ok');
+    } catch {
+      showNotice('Reload the Facebook tab once so the extension can attach, then scan again.', 'err');
+    }
+  }
+
+  async function handleCsvImport(file) {
+    if (!file) return;
+    try {
+      const raw = await file.text();
+      const extracted = FBP.extractGroupUrlsFromCsv(raw);
+      if (!extracted.length) {
+        showNotice('No Facebook group URLs found in that file.', 'err');
+        return;
+      }
+      const existing = FBP.parseGroupList(els.groupsTextarea.value).valid;
+      const merged = Array.from(new Set([...existing, ...extracted]));
+      const added = merged.length - existing.length;
+      els.groupsTextarea.value = merged.join('\n');
+      updateGroupsValidation();
+      showNotice(`Imported ${extracted.length} group URL(s) (${added} new).`, 'ok');
+    } catch {
+      showNotice('Could not read file. Use CSV or TXT format (Excel users: Save As CSV).', 'err');
+    } finally {
+      els.csvImportInput.value = '';
+    }
+  }
+
+  /* ---------- images ---------- */
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('Could not read file.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function renderImages() {
+    if (!draftImages.length) {
+      els.imageStrip.hidden = true;
+      els.imageThumbs.innerHTML = '';
+      return;
+    }
+    els.imageStrip.hidden = false;
+    els.imageThumbs.innerHTML = '';
+    draftImages.forEach((img, idx) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'img-thumb';
+      const el = document.createElement('img');
+      el.src = img.dataUrl;
+      el.alt = img.name || `Image ${idx + 1}`;
+      el.width = 60;
+      el.height = 60;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'img-remove';
+      rm.setAttribute('aria-label', `Remove ${img.name || 'image'}`);
+      rm.textContent = '×';
+      rm.addEventListener('click', () => {
+        draftImages.splice(idx, 1);
+        renderImages();
+      });
+      wrap.appendChild(el);
+      wrap.appendChild(rm);
+      els.imageThumbs.appendChild(wrap);
+    });
+    els.imageCount.textContent = `${draftImages.length} image${draftImages.length === 1 ? '' : 's'}`;
+    els.btnImageMode.hidden = draftImages.length < 2;
+    els.btnImageMode.textContent = imageMode === 'random' ? 'Random 1 per group' : 'All images';
+  }
+
+  async function handleImageSelection(fileList) {
+    const incoming = Array.from(fileList || []);
+    if (!incoming.length) return;
+    let added = 0;
+    for (const file of incoming) {
+      if (draftImages.length >= MAX_IMAGES) {
+        showNotice(`Maximum ${MAX_IMAGES} images per post.`, 'err');
+        break;
+      }
+      if (!file.type.startsWith('image/')) {
+        showNotice(`Skipped ${file.name}: not an image.`, 'err');
+        continue;
+      }
+      if (file.size > MAX_IMAGE_BYTES) {
+        showNotice(`Skipped ${file.name}: larger than 8 MB.`, 'err');
+        continue;
+      }
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        draftImages.push({
+          id: FBP.genId('img'),
+          name: file.name,
+          type: file.type,
+          dataUrl,
+        });
+        added++;
+      } catch {
+        showNotice(`Could not read ${file.name}.`, 'err');
+      }
+    }
+    els.imageInput.value = '';
+    renderImages();
+    if (added) showNotice(`Attached ${added} image${added === 1 ? '' : 's'}.`, 'ok');
+  }
+
+  /* ---------- templates ---------- */
+  async function renderTemplates() {
+    const list = await FBP.get(FBP.STORAGE.templates, []);
+    els.templatesList.innerHTML = '';
+    els.templatesEmpty.hidden = list.length > 0;
+    list.slice().reverse().forEach((tpl) => {
+      const card = document.createElement('div');
+      card.className = 'item-card';
+      const title = document.createElement('div');
+      title.className = 'item-title';
+      title.textContent = tpl.name || 'Untitled template';
+      const meta = document.createElement('div');
+      meta.className = 'item-meta';
+      const preview = (tpl.versions?.[0] || '').slice(0, 80) || (tpl.images?.length ? `${tpl.images.length} image(s)` : '');
+      meta.textContent = `${preview}${preview.length >= 80 ? '...' : ''}`;
+      const actions = document.createElement('div');
+      actions.className = 'item-actions';
+
+      const loadBtn = document.createElement('button');
+      loadBtn.type = 'button';
+      loadBtn.className = 'pill-btn pill-btn-accent';
+      loadBtn.textContent = 'Use template';
+      loadBtn.addEventListener('click', () => {
+        versions = Array.isArray(tpl.versions) && tpl.versions.length ? [...tpl.versions] : [''];
+        activeVersionIdx = 0;
+        els.postText.value = versions[0];
+        draftImages = Array.isArray(tpl.images) ? tpl.images.map((i) => ({ ...i })) : [];
+        imageMode = tpl.imageMode === 'random' ? 'random' : 'all';
+        renderImages();
+        if (tpl.comment) {
+          els.firstComment.value = tpl.comment;
+          els.commentBody.hidden = false;
+          els.btnToggleComment.setAttribute('aria-expanded', 'true');
+          els.commentPlus.textContent = '−';
+        }
+        renderVersions();
+        closeModal('modal-templates');
+        showNotice('Template loaded.', 'ok');
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'pill-btn btn-danger-outline';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', async () => {
+        const current = await FBP.get(FBP.STORAGE.templates, []);
+        await FBP.set(FBP.STORAGE.templates, current.filter((x) => x.id !== tpl.id));
+        renderTemplates();
+      });
+
+      actions.appendChild(loadBtn);
+      actions.appendChild(delBtn);
+      card.appendChild(title);
+      card.appendChild(meta);
+      card.appendChild(actions);
+      els.templatesList.appendChild(card);
+    });
+  }
+
+  async function saveTemplate() {
+    syncActiveVersionFromInput();
+    const cleanVersions = versions.map((v) => v.trim()).filter(Boolean);
+    if (!cleanVersions.length && !draftImages.length) {
+      showNotice('Write a post or attach an image before saving a template.', 'err');
+      return;
+    }
+    const list = await FBP.get(FBP.STORAGE.templates, []);
+    list.push({
+      id: FBP.genId('tpl'),
+      name: els.tplName.value.trim() || cleanVersions[0]?.slice(0, 32) || `${draftImages.length} image template`,
+      versions: cleanVersions,
+      images: draftImages.map((i) => ({ ...i })),
+      imageMode,
+      comment: els.firstComment.value.trim(),
+      createdAt: Date.now(),
+    });
+    await FBP.set(FBP.STORAGE.templates, list);
+    els.tplName.value = '';
+    renderTemplates();
+    showNotice('Template saved.', 'ok');
+  }
+
+  /* ---------- variation builder (spintax + word sets) ---------- */
+  async function loadWordSetsDropdown() {
+    const sets = await FBP.get(FBP.STORAGE.wordSets, []);
+    els.wordsetSelect.innerHTML = '<option value="">Word sets</option>';
+    for (const ws of sets) {
+      const opt = document.createElement('option');
+      opt.value = ws.id;
+      opt.textContent = `${ws.name} (${ws.options.length})`;
+      els.wordsetSelect.appendChild(opt);
+    }
+  }
+
+  function updateInsertVariationBtn() {
+    const filled = spinOptions.map((s) => s.trim()).filter(Boolean);
+    els.btnInsertVariation.disabled = filled.length < 2;
+  }
+
+  function renderSpinOptions(focusIndex = -1) {
+    els.spinOptions.innerHTML = '';
+    spinOptions.forEach((value, idx) => {
+      const row = document.createElement('div');
+      row.className = 'spin-row';
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'text-input';
+      input.value = value;
+      input.placeholder = `Option ${idx + 1}`;
+      input.setAttribute('aria-label', `Option ${idx + 1}`);
+      input.addEventListener('input', () => {
+        spinOptions[idx] = input.value;
+        updateInsertVariationBtn();
+      });
+      input.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          insertVariation();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          spinOptions.push('');
+          renderSpinOptions(spinOptions.length - 1);
+        }
+      });
+
+      row.appendChild(input);
+      if (spinOptions.length > 2) {
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'icon-btn icon-btn-sm';
+        rm.setAttribute('aria-label', `Remove option ${idx + 1}`);
+        rm.textContent = '×';
+        rm.addEventListener('click', () => {
+          spinOptions.splice(idx, 1);
+          renderSpinOptions();
+        });
+        row.appendChild(rm);
+      }
+      els.spinOptions.appendChild(row);
+      if (idx === focusIndex) input.focus();
+    });
+    updateInsertVariationBtn();
+  }
+
+  function openVariationBuilder() {
+    lastSelection = {
+      start: els.postText.selectionStart ?? els.postText.value.length,
+      end: els.postText.selectionEnd ?? els.postText.value.length,
+    };
+    const selectedText = els.postText.value.slice(lastSelection.start, lastSelection.end).trim();
+    spinOptions = selectedText ? [selectedText, ''] : ['', ''];
+    loadWordSetsDropdown();
+    renderSpinOptions();
+    openModal('modal-spintax');
+    const targetInput = els.spinOptions.querySelectorAll('input')[selectedText ? 1 : 0];
+    if (targetInput) targetInput.focus();
+  }
+
+  function insertVariation() {
+    const filled = spinOptions.map((s) => s.trim()).filter(Boolean);
+    if (filled.length < 2) return;
+    const token = `{${filled.join('|')}}`;
+    const val = els.postText.value;
+    els.postText.value = val.slice(0, lastSelection.start) + token + val.slice(lastSelection.end);
+    const pos = lastSelection.start + token.length;
+    closeModal('modal-spintax');
+    els.postText.focus();
+    els.postText.setSelectionRange(pos, pos);
+    syncActiveVersionFromInput();
+  }
+
+  async function saveWordSet() {
+    const filled = spinOptions.map((s) => s.trim()).filter(Boolean);
+    if (filled.length < 2) {
+      showNotice('Add at least two options before saving a word set.', 'err');
+      return;
+    }
+    const sets = await FBP.get(FBP.STORAGE.wordSets, []);
+    const name = `${filled[0]} / ${filled[1]}`.slice(0, 32);
+    sets.push({ id: FBP.genId('ws'), name, options: filled });
+    await FBP.set(FBP.STORAGE.wordSets, sets);
+    await loadWordSetsDropdown();
+    showNotice(`Saved word set "${name}".`, 'ok');
+  }
+
+  /* ---------- preview ---------- */
+  function renderPreview() {
+    syncActiveVersionFromInput();
+    const cleanVersions = versions.map((v) => v.trim()).filter(Boolean);
+    els.previewList.innerHTML = '';
+    if (!cleanVersions.length) {
+      const empty = document.createElement('div');
+      empty.className = 'preview-card';
+      empty.textContent = 'Write a post first to preview variations.';
+      els.previewList.appendChild(empty);
+      return;
+    }
+    for (let i = 0; i < 3; i++) {
+      const sample = cleanVersions[i % cleanVersions.length];
+      const card = document.createElement('div');
+      card.className = 'preview-card';
+      card.textContent = FBP.spintax(sample);
+      els.previewList.appendChild(card);
+    }
+  }
+
+  /* ---------- publish & schedule ---------- */
+  function buildJobPayload() {
+    syncActiveVersionFromInput();
+    const cleanVersions = versions.map((v) => v.trim()).filter(Boolean);
+    if (!cleanVersions.length && !draftImages.length) {
+      showNotice('Write post text or attach an image before publishing or scheduling.', 'err');
+      return null;
+    }
+    if (!activeGroups.length) {
+      showNotice('Add at least one Facebook group first.', 'err');
+      return null;
+    }
+    return {
+      id: FBP.genId('post'),
+      versions: cleanVersions,
+      text: cleanVersions[0] || '',
+      images: draftImages.map((i) => ({ ...i })),
+      imageMode,
+      comment: els.firstComment.value.trim(),
+      groups: [...activeGroups],
+      protection,
+      customMinSec: Number(settingsCache.customMinSec) || 30,
+      customMaxSec: Number(settingsCache.customMaxSec) || 120,
+      jitterSec: Number(settingsCache.jitterSec) || 0,
+      shuffleGroups: Boolean(settingsCache.shuffleGroups),
+      batchPauseEvery: Number(settingsCache.batchPauseEvery) || 0,
+      batchPauseMin: Number(settingsCache.batchPauseMin) || 2,
+      createdAt: Date.now(),
+    };
+  }
+
+  async function dispatchRunNow(job) {
+    job.status = 'running';
+    job.runAt = Date.now();
+    let res;
+    try {
+      res = await chrome.runtime.sendMessage({ type: 'START_RUN', job });
+    } catch (err) {
+      showNotice(err?.message || 'Could not reach background worker. Try reloading the extension.', 'err');
+      return;
+    }
+    if (!res?.ok) {
+      showNotice(res?.error || 'Could not start run.', 'err');
+      return;
+    }
+    const posts = await FBP.get(FBP.STORAGE.posts, []);
+    posts.push(job);
+    await FBP.set(FBP.STORAGE.posts, posts);
+    showNotice(`Started posting to ${job.groups.length} group(s).`, 'ok');
+    renderActiveRun();
+  }
+
+  async function publishNow() {
+    const job = buildJobPayload();
+    if (!job) return;
+    const history = await FBP.get(FBP.STORAGE.history, []);
+    const warnings = FBP.runPreFlight(job, history, settingsCache);
+    if (warnings.length) {
+      pendingPreFlightJob = job;
+      els.preflightWarnings.innerHTML = '';
+      warnings.forEach((w) => {
+        const div = document.createElement('div');
+        div.className = 'preflight-item';
+        div.textContent = w;
+        els.preflightWarnings.appendChild(div);
+      });
+      openModal('modal-preflight');
+      return;
+    }
+    await dispatchRunNow(job);
+  }
+
+  function getSelectedScheduleMs() {
+    const dateVal = els.schedDate.value;
+    const timeVal = els.schedTime.value;
+    if (!dateVal || !timeVal) return 0;
+    const ts = new Date(`${dateVal}T${timeVal}`).getTime();
+    return Number.isNaN(ts) ? 0 : ts;
+  }
+
+  function updateSchedulePreview() {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local';
+    els.schedTz.textContent = `All times are in your local timezone: ${tz}`;
+    const baseMs = getSelectedScheduleMs();
+    if (!baseMs) {
+      els.schedNextRun.textContent = 'Next run: choose date and time';
+      return;
+    }
+    let displayMs = baseMs;
+    if (displayMs < Date.now() && schedRepeat !== 'none') {
+      displayMs = FBP.nextRunAt(displayMs, schedRepeat) || displayMs;
+    }
+    const suffix = els.schedNatural.checked ? ' (+0-15m natural delay)' : '';
+    els.schedNextRun.textContent = `Next run: ${FBP.formatNextRunLabel(displayMs)}${suffix}`;
+  }
+
+  function setSchedRepeatUI(val) {
+    schedRepeat = val || 'none';
+    document.querySelectorAll('.seg-btn[data-repeat]').forEach((btn) => {
+      const active = btn.dataset.repeat === schedRepeat;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-checked', String(active));
+    });
+    updateSchedulePreview();
+  }
+
+  function openScheduleModal() {
+    if (!buildJobPayload()) return;
+    const plusOneHour = new Date(Date.now() + 3600000);
+    const localIso = new Date(plusOneHour.getTime() - plusOneHour.getTimezoneOffset() * 60000)
+      .toISOString();
+    els.schedDate.value = localIso.slice(0, 10);
+    els.schedTime.value = localIso.slice(11, 16);
+    els.schedNatural.checked = settingsCache.naturalStartTime !== false;
+    setSchedRepeatUI('none');
+    openModal('modal-schedule');
+  }
+
+  async function confirmSchedule() {
+    const job = buildJobPayload();
+    if (!job) return;
+    let baseRunAt = getSelectedScheduleMs();
+    if (!baseRunAt) {
+      showNotice('Choose a valid date and time.', 'err');
+      return;
+    }
+    if (baseRunAt < Date.now()) {
+      if (schedRepeat !== 'none') {
+        baseRunAt = FBP.nextRunAt(baseRunAt, schedRepeat) || (Date.now() + 60000);
+      } else {
+        showNotice('Selected time is in the past. Choose a future date/time.', 'err');
+        return;
+      }
+    }
+    const natural = Boolean(els.schedNatural.checked);
+    const actualRunAt = FBP.applyNaturalJitter(baseRunAt, natural);
+
+    job.baseRunAt = baseRunAt;
+    job.runAt = actualRunAt;
+    job.repeat = schedRepeat;
+    job.naturalStartTime = natural;
+    job.status = 'scheduled';
+    job.alarmed = false;
+
+    await saveSettingsPatch({ naturalStartTime: natural });
+    const posts = await FBP.get(FBP.STORAGE.posts, []);
+    posts.push(job);
+    await FBP.set(FBP.STORAGE.posts, posts);
+    closeModal('modal-schedule');
+    await renderQueue();
+    switchTab('queue');
+    showNotice(
+      natural
+        ? `Scheduled for ${FBP.formatNextRunLabel(actualRunAt)} (natural start time applied).`
+        : `Scheduled for ${FBP.formatNextRunLabel(actualRunAt)}.`,
+      'ok'
+    );
+  }
+
+  /* ---------- queue ---------- */
+  async function renderQueue() {
+    const posts = await FBP.get(FBP.STORAGE.posts, []);
+    const activeCount = posts.filter((p) => p.status === 'scheduled' || p.status === 'running').length;
+    els.queueCount.textContent = String(activeCount);
+    els.queueCount.hidden = activeCount === 0;
+
+    els.queueList.innerHTML = '';
+    els.queueEmpty.hidden = posts.length > 0;
+
+    posts.slice().reverse().forEach((p) => {
+      const card = document.createElement('div');
+      card.className = 'item-card';
+
+      const top = document.createElement('div');
+      top.className = 'item-top';
+      const title = document.createElement('div');
+      title.className = 'item-title';
+      const body = (p.versions?.[0] || p.text || '').replace(/\s+/g, ' ');
+      title.textContent = body
+        ? body.slice(0, 68) + (body.length > 68 ? '...' : '')
+        : `${p.images?.length || 0} image(s)`;
+      const badge = document.createElement('span');
+      badge.className = `status-badge status-${p.status || 'scheduled'}`;
+      badge.textContent = p.status || 'scheduled';
+      top.appendChild(title);
+      top.appendChild(badge);
+
+      const meta = document.createElement('div');
+      meta.className = 'item-meta';
+      const parts = [
+        `${(p.groups || []).length} group(s)`,
+        new Date(p.runAt || p.createdAt).toLocaleString(),
+      ];
+      if (p.images?.length) {
+        parts.push(p.imageMode === 'random' && p.images.length > 1 ? `1/${p.images.length} random img` : `${p.images.length} img`);
+      }
+      if (p.repeat && p.repeat !== 'none') parts.push(`repeats ${p.repeat}`);
+      if (p.naturalStartTime) parts.push('natural start');
+      if (p.summary) parts.push(p.summary);
+      meta.textContent = parts.join(' • ');
+
+      const actions = document.createElement('div');
+      actions.className = 'item-actions';
+      if (p.status !== 'running') {
+        const runBtn = document.createElement('button');
+        runBtn.type = 'button';
+        runBtn.className = 'pill-btn pill-btn-accent';
+        runBtn.textContent = 'Run now';
+        runBtn.addEventListener('click', async () => {
+          let res;
+          try {
+            res = await chrome.runtime.sendMessage({ type: 'START_RUN', job: p });
+          } catch (err) {
+            showNotice(err?.message || 'Could not reach background worker.', 'err');
+            return;
+          }
+          if (!res?.ok) showNotice(res?.error || 'Could not start run.', 'err');
+          else {
+            const list = await FBP.get(FBP.STORAGE.posts, []);
+            const found = list.find((x) => x.id === p.id);
+            if (found) found.status = 'running';
+            await FBP.set(FBP.STORAGE.posts, list);
+            switchTab('content');
+            renderActiveRun();
+          }
+        });
+        actions.appendChild(runBtn);
+      }
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'pill-btn btn-danger-outline';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', async () => {
+        const list = await FBP.get(FBP.STORAGE.posts, []);
+        await FBP.set(FBP.STORAGE.posts, list.filter((x) => x.id !== p.id));
+        renderQueue();
+      });
+      actions.appendChild(delBtn);
+
+      card.appendChild(top);
+      card.appendChild(meta);
+      card.appendChild(actions);
+      els.queueList.appendChild(card);
+    });
+  }
+
+  /* ---------- active run & daily count ---------- */
+  async function renderActiveRun() {
+    const pending = await FBP.get(FBP.STORAGE.pending, null);
+    if (!pending || pending.status !== 'running') {
+      els.activeRun.hidden = true;
+      return;
+    }
+    els.activeRun.hidden = false;
+    const total = Math.max(1, (pending.groups || []).length);
+    const done = Math.min(total, pending.index || 0);
+    els.activeRunTitle.textContent = `Posting ${done}/${total} groups`;
+    els.activeRunSub.textContent = pending.message || 'Working...';
+    els.activeRunBar.style.width = `${Math.round((done / total) * 100)}%`;
+
+    els.activeRunLog.innerHTML = '';
+    const rows = Array.isArray(pending.groupStates) ? pending.groupStates : [];
+    const statusTextMap = {
+      waiting: 'Waiting',
+      posting: 'Posting...',
+      retrying: 'Retrying',
+      ok: 'Posted',
+      'pending-approval': 'In review',
+      failed: 'Failed',
+    };
+    rows.forEach((row) => {
+      const div = document.createElement('div');
+      div.className = `run-log-row is-${row.status || 'waiting'}`;
+      const name = document.createElement('span');
+      name.className = 'run-log-name';
+      name.textContent = FBP.groupLabel(row.group);
+      const note = document.createElement('span');
+      note.className = 'run-log-note';
+      note.textContent = row.note || statusTextMap[row.status] || row.status;
+      div.appendChild(name);
+      div.appendChild(note);
+      els.activeRunLog.appendChild(div);
+    });
+  }
+
+  async function renderDailyMeta() {
+    const today = FBP.todayKey();
+    const stored = await FBP.get(FBP.STORAGE.dailyCount, { date: today, count: 0 });
+    const count = stored?.date === today ? Number(stored.count) || 0 : 0;
+    const settings = { ...FBP.DEFAULT_SETTINGS, ...(await FBP.get(FBP.STORAGE.settings, {})) };
+    els.dailyMeta.textContent = `${count}/${settings.dailyLimit} posted today`;
+  }
+
+  /* ---------- history ---------- */
+  function formatDayHeading(ts) {
+    const d = new Date(ts);
+    const now = new Date();
+    const same = (a, b) =>
+      a.getFullYear() === b.getFullYear() &&
+      a.getMonth() === b.getMonth() &&
+      a.getDate() === b.getDate();
+    if (same(d, now)) return 'Today';
+    const yest = new Date(now);
+    yest.setDate(now.getDate() - 1);
+    if (same(d, yest)) return 'Yesterday';
+    return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  async function renderHistory() {
+    const filter = els.historyFilter.value;
+    const all = await FBP.get(FBP.STORAGE.history, []);
+    const failing = FBP.findFailingGroups(all);
+    els.btnRemoveFailing.disabled = failing.length === 0;
+    els.btnRemoveFailing.textContent = failing.length ? `Remove failing (${failing.length})` : 'Remove failing';
+
+    const filtered = filter === 'all' ? all : all.filter((h) => h.status === filter);
+    els.historyList.innerHTML = '';
+    els.historyEmpty.hidden = filtered.length > 0;
+
+    // Group entries by calendar day (newest first).
+    const buckets = new Map();
+    filtered.slice().reverse().slice(0, 200).forEach((entry) => {
+      const label = formatDayHeading(entry.at);
+      if (!buckets.has(label)) buckets.set(label, []);
+      buckets.get(label).push(entry);
+    });
+
+    for (const [dayLabel, items] of buckets.entries()) {
+      const okCount = items.filter((i) => i.status === 'ok').length;
+      const failCount = items.length - okCount;
+      const cmtCount = items.filter((i) => i.commentPosted).length;
+
+      const head = document.createElement('div');
+      head.className = 'hist-date-head';
+      const headTitle = document.createElement('span');
+      headTitle.textContent = dayLabel;
+      const headMeta = document.createElement('span');
+      headMeta.className = 'hist-date-meta';
+      headMeta.textContent = `${okCount} ok · ${failCount} fail${cmtCount ? ` · ${cmtCount} cmt` : ''}`;
+      head.appendChild(headTitle);
+      head.appendChild(headMeta);
+      els.historyList.appendChild(head);
+
+      items.forEach((entry) => {
+        const card = document.createElement('div');
+        card.className = 'item-card';
+        const top = document.createElement('div');
+        top.className = 'item-top';
+        const title = document.createElement('div');
+        title.className = 'item-title';
+        title.textContent = FBP.groupLabel(entry.group);
+        const badge = document.createElement('span');
+        if (entry.pendingApproval) {
+          badge.className = 'status-badge status-pending-approval';
+          badge.textContent = 'In review';
+        } else {
+          badge.className = `status-badge status-${entry.status === 'ok' ? 'ok' : 'failed'}`;
+          badge.textContent = entry.status === 'ok' ? 'Posted' : 'Failed';
+        }
+        top.appendChild(title);
+        top.appendChild(badge);
+        const meta = document.createElement('div');
+        meta.className = 'item-meta';
+        const note = FBP.friendlyReason(entry.reason);
+        meta.textContent = new Date(entry.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + (note ? ` • ${note}` : '');
+        card.appendChild(top);
+        card.appendChild(meta);
+        els.historyList.appendChild(card);
+      });
+    }
+  }
+
+  async function removeFailingGroups() {
+    const all = await FBP.get(FBP.STORAGE.history, []);
+    const failing = FBP.findFailingGroups(all);
+    if (!failing.length) return;
+    const badSet = new Set(failing.map((f) => f.group));
+
+    activeGroups = activeGroups.filter((g) => !badSet.has(FBP.normalizeGroupUrl(g)));
+    await FBP.set(FBP.STORAGE.groups, activeGroups);
+
+    groupLists = groupLists.map((list) => ({
+      ...list,
+      groups: (list.groups || []).filter((g) => !badSet.has(FBP.normalizeGroupUrl(g))),
+    }));
+    await FBP.set(FBP.STORAGE.lists, groupLists);
+
+    renderGroupsSummary();
+    await renderHistory();
+    showNotice(`Removed ${failing.length} repeatedly failing group(s) from saved lists.`, 'ok');
+  }
+
+  async function exportHistoryCsv() {
+    const all = await FBP.get(FBP.STORAGE.history, []);
+    if (!all.length) {
+      showNotice('No history entries to export.');
+      return;
+    }
+    const rows = [
+      ['Timestamp', 'Status', 'Group URL', 'Version', 'Note'],
+      ...all.map((e) => [
+        new Date(e.at).toISOString(),
+        e.status,
+        e.group,
+        e.versionIndex !== undefined ? e.versionIndex + 1 : '',
+        e.reason || '',
+      ]),
+    ];
+    const csv = rows.map((r) => r.map(FBP.csvEscape).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fb-poster-history-${FBP.todayKey()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  /* ---------- event wiring ---------- */
+  function bindEvents() {
+    els.tabContent.addEventListener('click', () => switchTab('content'));
+    els.tabQueue.addEventListener('click', () => switchTab('queue'));
+
+    $('btn-history').addEventListener('click', async () => {
+      await renderHistory();
+      openModal('modal-history');
+    });
+    $('btn-options').addEventListener('click', () => chrome.runtime.openOptionsPage());
+    $('btn-help').addEventListener('click', () => openModal('modal-help'));
+
+    $('btn-add-groups').addEventListener('click', () => openGroupsModal(false));
+    $('btn-setup-list').addEventListener('click', () => openGroupsModal(true));
+    $('btn-save-groups').addEventListener('click', saveGroupsFromModal);
+    $('btn-scan-groups').addEventListener('click', scanOpenFacebookTab);
+    $('btn-import-csv').addEventListener('click', () => els.csvImportInput.click());
+    els.csvImportInput.addEventListener('change', (e) => handleCsvImport(e.target.files?.[0]));
+    els.groupsTextarea.addEventListener('input', updateGroupsValidation);
+
+    els.groupListSelect.addEventListener('change', () => {
+      activeListId = els.groupListSelect.value;
+      const listObj = groupLists.find((l) => l.id === activeListId);
+      els.groupsTextarea.value = (listObj ? listObj.groups : activeGroups).join('\n');
+      els.btnDeleteList.disabled = !activeListId;
+      updateGroupsValidation();
+      FBP.set(FBP.STORAGE.activeListId, activeListId);
+      if (listObj) {
+        activeGroups = [...listObj.groups];
+        FBP.set(FBP.STORAGE.groups, activeGroups);
+      }
+      renderGroupsSummary();
+    });
+
+    els.btnDeleteList.addEventListener('click', async () => {
+      if (!activeListId) return;
+      groupLists = groupLists.filter((l) => l.id !== activeListId);
+      activeListId = '';
+      await FBP.set(FBP.STORAGE.lists, groupLists);
+      await FBP.set(FBP.STORAGE.activeListId, '');
+      renderListSelect();
+      renderGroupsSummary();
+      showNotice('List deleted.');
+    });
+
+    els.postText.addEventListener('input', syncActiveVersionFromInput);
+    els.postText.addEventListener('mouseup', () => {
+      lastSelection = { start: els.postText.selectionStart, end: els.postText.selectionEnd };
+    });
+    els.postText.addEventListener('keyup', () => {
+      lastSelection = { start: els.postText.selectionStart, end: els.postText.selectionEnd };
+    });
+
+    document.querySelectorAll('[data-fmt]').forEach((btn) => {
+      btn.addEventListener('click', () => applyFormatting(btn.dataset.fmt));
+    });
+
+    $('btn-add-version').addEventListener('click', () => {
+      syncActiveVersionFromInput();
+      versions.push('');
+      activeVersionIdx = versions.length - 1;
+      els.postText.value = '';
+      renderVersions();
+      els.postText.focus();
+    });
+
+    $('btn-open-spintax').addEventListener('click', openVariationBuilder);
+    $('btn-add-spin-option').addEventListener('click', () => {
+      spinOptions.push('');
+      renderSpinOptions(spinOptions.length - 1);
+    });
+    $('btn-insert-variation').addEventListener('click', insertVariation);
+    $('btn-save-wordset').addEventListener('click', saveWordSet);
+    els.wordsetSelect.addEventListener('change', async () => {
+      const sets = await FBP.get(FBP.STORAGE.wordSets, []);
+      const found = sets.find((w) => w.id === els.wordsetSelect.value);
+      if (found) {
+        spinOptions = [...found.options];
+        renderSpinOptions();
+      }
+      els.wordsetSelect.value = '';
+    });
+
+    $('btn-open-templates').addEventListener('click', async () => {
+      await renderTemplates();
+      openModal('modal-templates');
+    });
+    $('btn-save-template').addEventListener('click', saveTemplate);
+
+    $('btn-preview').addEventListener('click', () => {
+      renderPreview();
+      openModal('modal-preview');
+    });
+    $('btn-reroll-preview').addEventListener('click', renderPreview);
+
+    $('btn-add-image').addEventListener('click', () => els.imageInput.click());
+    els.imageInput.addEventListener('change', (e) => handleImageSelection(e.target.files));
+    els.btnImageMode.addEventListener('click', () => {
+      imageMode = imageMode === 'all' ? 'random' : 'all';
+      renderImages();
+    });
+    els.btnClearImages.addEventListener('click', () => {
+      draftImages = [];
+      renderImages();
+    });
+
+    els.btnEmoji.addEventListener('click', () => {
+      const nextHidden = !els.emojiPopover.hidden;
+      els.emojiPopover.hidden = nextHidden;
+      els.btnEmoji.setAttribute('aria-expanded', String(!nextHidden));
+    });
+    document.addEventListener('click', (e) => {
+      if (!els.emojiPopover.hidden && !e.target.closest('.emoji-anchor')) {
+        els.emojiPopover.hidden = true;
+        els.btnEmoji.setAttribute('aria-expanded', 'false');
+      }
+    });
+
+    els.btnToggleComment.addEventListener('click', () => {
+      const expand = els.commentBody.hidden;
+      els.commentBody.hidden = !expand;
+      els.btnToggleComment.setAttribute('aria-expanded', String(expand));
+      els.commentPlus.textContent = expand ? '−' : '+';
+      if (expand) els.firstComment.focus();
+    });
+
+    els.btnToggleProtection.addEventListener('click', () => {
+      const expand = els.protectionBody.hidden;
+      els.protectionBody.hidden = !expand;
+      els.btnToggleProtection.setAttribute('aria-expanded', String(expand));
+    });
+
+    document.querySelectorAll('.prot-option').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        protection = btn.dataset.prot;
+        await saveSettingsPatch({ protection });
+        renderProtection();
+      });
+    });
+
+    const syncCustomDelays = async () => {
+      const minSec = Math.max(10, Math.min(300, Number(els.customMinSec.value) || 30));
+      const maxSec = Math.max(minSec, Math.min(300, Number(els.customMaxSec.value) || 120));
+      const jitterSec = Math.max(0, Math.min(60, Number(els.customJitterSec.value) || 0));
+      await saveSettingsPatch({ customMinSec: minSec, customMaxSec: maxSec, jitterSec });
+      renderProtection();
+    };
+    els.customMinSec.addEventListener('change', syncCustomDelays);
+    els.customMaxSec.addEventListener('change', syncCustomDelays);
+    els.customJitterSec.addEventListener('change', syncCustomDelays);
+    els.shuffleGroups.addEventListener('change', async () => {
+      await saveSettingsPatch({ shuffleGroups: els.shuffleGroups.checked });
+    });
+
+    document.querySelectorAll('.seg-btn[data-repeat]').forEach((btn) => {
+      btn.addEventListener('click', () => setSchedRepeatUI(btn.dataset.repeat));
+    });
+    els.schedDate.addEventListener('change', updateSchedulePreview);
+    els.schedTime.addEventListener('change', updateSchedulePreview);
+    els.schedNatural.addEventListener('change', updateSchedulePreview);
+
+    $('btn-preflight-proceed').addEventListener('click', async () => {
+      const job = pendingPreFlightJob;
+      pendingPreFlightJob = null;
+      closeModal('modal-preflight');
+      if (job) await dispatchRunNow(job);
+    });
+
+    $('btn-publish').addEventListener('click', publishNow);
+    $('btn-open-schedule').addEventListener('click', openScheduleModal);
+    $('btn-confirm-schedule').addEventListener('click', confirmSchedule);
+
+    $('btn-stop-run').addEventListener('click', async () => {
+      try {
+        await chrome.runtime.sendMessage({ type: 'STOP_RUN' });
+      } catch {
+        // Fallback: clear running flag directly so UI never gets stuck.
+        const pending = await FBP.get(FBP.STORAGE.pending, null);
+        if (pending) {
+          pending.status = 'stopped';
+          pending.message = 'Stopped by user';
+          await FBP.set(FBP.STORAGE.pending, pending);
+        }
+      }
+      renderActiveRun();
+      showNotice('Stopped active run.');
+    });
+
+    $('btn-clear-done').addEventListener('click', async () => {
+      const posts = await FBP.get(FBP.STORAGE.posts, []);
+      await FBP.set(
+        FBP.STORAGE.posts,
+        posts.filter((p) => p.status === 'scheduled' || p.status === 'running')
+      );
+      renderQueue();
+    });
+
+    els.historyFilter.addEventListener('change', renderHistory);
+    $('btn-remove-failing').addEventListener('click', removeFailingGroups);
+    $('btn-export-history').addEventListener('click', exportHistoryCsv);
+    $('btn-clear-history').addEventListener('click', async () => {
+      await FBP.set(FBP.STORAGE.history, []);
+      renderHistory();
+      showNotice('History cleared.');
+    });
+
+    document.querySelectorAll('[data-close-modal]').forEach((btn) => {
+      btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
+    });
+    document.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) closeModal(backdrop.id);
+      });
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (!els.emojiPopover.hidden) {
+          els.emojiPopover.hidden = true;
+          els.btnEmoji.setAttribute('aria-expanded', 'false');
+        } else if (openModalId) {
+          closeModal(openModalId);
+        }
+      }
+    });
+
+    chrome.storage.onChanged.addListener(async (changes, areaName) => {
+      if (areaName !== 'local') return;
+      if (changes[FBP.STORAGE.pending]) renderActiveRun();
+      if (changes[FBP.STORAGE.posts]) renderQueue();
+      if (changes[FBP.STORAGE.settings]) {
+        settingsCache = { ...FBP.DEFAULT_SETTINGS, ...(changes[FBP.STORAGE.settings].newValue || {}) };
+        protection = FBP.PROTECTION[settingsCache.protection] ? settingsCache.protection : protection;
+        renderProtection();
+        renderDailyMeta();
+      }
+      if (changes[FBP.STORAGE.dailyCount]) renderDailyMeta();
+      if (changes[FBP.STORAGE.history] && openModalId === 'modal-history') renderHistory();
+    });
+  }
+
+  /* ---------- bootstrap ---------- */
+  async function init() {
+    buildEmojiPicker();
+    bindEvents();
+
+    settingsCache = { ...FBP.DEFAULT_SETTINGS, ...(await FBP.get(FBP.STORAGE.settings, {})) };
+    protection = FBP.PROTECTION[settingsCache.protection] ? settingsCache.protection : 'balanced';
+    groupLists = await FBP.get(FBP.STORAGE.lists, []);
+    activeListId = await FBP.get(FBP.STORAGE.activeListId, '');
+    activeGroups = await FBP.get(FBP.STORAGE.groups, []);
+
+    renderProtection();
+    renderGroupsSummary();
+    await renderDailyMeta();
+    await renderQueue();
+    await renderActiveRun();
+  }
+
+  init();
+})();

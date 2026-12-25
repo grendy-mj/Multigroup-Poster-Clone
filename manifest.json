@@ -1,0 +1,54 @@
+{
+  "manifest_version": 3,
+  "name": "FB Poster",
+  "version": "1.1.0",
+  "description": "Bulk-post and schedule to Facebook groups from the Chrome side panel",
+  "permissions": ["storage", "unlimitedStorage", "alarms", "tabs", "sidePanel", "scripting", "power"],
+  "host_permissions": [
+    "https://www.facebook.com/*",
+    "https://web.facebook.com/*",
+    "https://m.facebook.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.facebook.com/*",
+        "https://web.facebook.com/*",
+        "https://m.facebook.com/*"
+      ],
+      "js": ["shared.js", "content.js"],
+      "css": ["content.css"]
+    }
+  ],
+  "action": {
+    "default_title": "Open FB Poster",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "commands": {
+    "open-side-panel": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Y"
+      },
+      "description": "Open FB Poster side panel"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  }
+}
