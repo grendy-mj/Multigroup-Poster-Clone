@@ -141,13 +141,24 @@
           <div class="image-strip" id="image-strip" hidden>
             <div class="image-thumbs" id="image-thumbs"></div>
             <div class="image-strip-meta">
-              <span id="image-count">0 images</span>
+              <span id="image-count">0 files</span>
               <button type="button" class="pill-btn" id="btn-image-mode" hidden>All images</button>
+              <button type="button" class="pill-btn pill-btn-accent" id="btn-open-image-sets">Sets</button>
               <button type="button" class="pill-btn btn-danger-outline" id="btn-clear-images">Clear</button>
+            </div>
+            <div class="image-spintax-row" id="image-spintax-row">
+              <label class="inline-check compact-check">
+                <input type="checkbox" id="chk-image-spintax">
+                <span>Image Spintax (crop, tone, noise, fresh metadata)</span>
+              </label>
+              <label class="inline-check compact-check">
+                <input type="checkbox" id="chk-image-mirror">
+                <span>Mirror</span>
+              </label>
             </div>
           </div>
 
-          <input type="file" id="image-input" accept="image/*" multiple hidden>
+          <input type="file" id="image-input" accept="image/*,video/mp4,video/quicktime,video/webm" multiple hidden>
 
           <div class="composer-footer">
             <div class="composer-footer-left">
@@ -160,7 +171,8 @@
               <span class="composer-hint" id="composer-hint">Choose groups to post to</span>
             </div>
             <div class="composer-footer-right">
-              <button type="button" class="icon-btn icon-btn-sm" id="btn-add-image" title="Attach images" aria-label="Attach images">
+              <button type="button" class="pill-btn" id="btn-footer-sets" title="Manage Image Sets">Sets</button>
+              <button type="button" class="icon-btn icon-btn-sm" id="btn-add-image" title="Attach images or video" aria-label="Attach images or video">
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
                   <circle cx="8.5" cy="8.5" r="1.5"/>
@@ -178,6 +190,10 @@
                 </button>
                 <div class="emoji-popover" id="emoji-popover" hidden role="menu" aria-label="Quick emojis"></div>
               </div>
+              <div class="bg-anchor">
+                <button type="button" class="btn-aa" id="btn-bg-style" title="Background style (short text-only posts)" aria-label="Background style" aria-expanded="false">Aa</button>
+                <div class="bg-popover" id="bg-popover" hidden role="menu" aria-label="Text background styles"></div>
+              </div>
               <button type="button" class="pill-btn" id="btn-preview" title="Preview Spintax variations">Preview</button>
             </div>
           </div>
@@ -189,13 +205,21 @@
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
               </svg>
-              <span>Add first comment</span>
+              <span id="comment-toggle-label">Add first comment</span>
             </span>
-            <span class="accordion-plus" id="comment-plus" aria-hidden="true">+</span>
+            <span class="comment-toggle-right">
+              <span class="comment-waiting-meta" id="comment-waiting-meta" hidden></span>
+              <span class="accordion-plus" id="comment-plus" aria-hidden="true">+</span>
+            </span>
           </button>
           <div class="accordion-body" id="comment-body" hidden>
-            <label for="first-comment" class="field-label">Comment posted after the group post (supports Spintax)</label>
-            <textarea id="first-comment" class="compact-textarea" placeholder="Optional link, contact note, or follow-up comment"></textarea>
+            <div class="comments-waiting-bar" id="comments-waiting-bar" hidden>
+              <span id="comments-waiting-text">0 comments waiting</span>
+              <button type="button" class="pill-btn btn-danger-outline" id="btn-cancel-waiting-comments">Cancel all</button>
+            </div>
+            <div id="comments-list" class="comments-list"></div>
+            <button type="button" class="btn-dashed" id="btn-add-comment">+ Add comment (1/3)</button>
+            <input type="file" id="comment-image-input" accept="image/*" hidden>
           </div>
         </div>
 
@@ -249,6 +273,10 @@
               <input type="checkbox" id="shuffle-groups">
               <span>Shuffle group order before each run</span>
             </label>
+            <label class="inline-check">
+              <input type="checkbox" id="background-window">
+              <span>Run in background window (keeps active tab untouched)</span>
+            </label>
             <div class="pacing-meta" id="pacing-meta">Volume slowdown &amp; batch pauses managed in Settings.</div>
           </div>
         </div>
@@ -275,6 +303,14 @@
         <div id="queue-empty" class="empty-card" hidden>
           <strong>Queue is empty</strong>
           <p>Use Set Schedule on the Content tab to queue a post for later or repeat it daily, weekly, or monthly.</p>
+        </div>
+
+        <div id="queue-comments-section" hidden>
+          <div class="queue-header queue-sub-header">
+            <h2>Waiting Comments</h2>
+            <button type="button" class="pill-btn btn-danger-outline" id="btn-queue-cancel-comments">Cancel all</button>
+          </div>
+          <div id="queue-comments-list" class="queue-list"></div>
         </div>
       </section>
     </main>
@@ -432,6 +468,7 @@
       <div class="tz-note" id="sched-tz">All times are in your local timezone.</div>
 
       <div class="next-run-pill" id="sched-next-run">Next run: -</div>
+      <div class="preflight-item" id="sched-overlap-warning" hidden></div>
 
       <p class="wake-note">Keep Chrome open. In the hour before, FB Poster keeps the system awake, but a closed lid or shut-down computer still stops the post.</p>
     </div>
@@ -503,6 +540,31 @@
     </div>
   </div>
 
+  <!-- MODAL: IMAGE SETS -->
+  <div class="modal-backdrop" id="modal-image-sets" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="imgsets-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="imgsets-title">Image Sets</h2>
+          <p class="modal-sub">Save reusable media sets. When 2+ sets are selected, each group gets one set at random.</p>
+        </div>
+        <button type="button" class="icon-btn icon-btn-sm" data-close-modal="modal-image-sets" aria-label="Close image sets">&times;</button>
+      </div>
+      <div class="save-box">
+        <label for="imgset-name" class="field-label">Save current attached media as a set</label>
+        <div class="save-row">
+          <input type="text" id="imgset-name" class="text-input" placeholder="e.g. Storefront shots">
+          <button type="button" class="btn-primary btn-compact" id="btn-save-image-set">Save</button>
+        </div>
+      </div>
+      <div id="image-sets-list" class="templates-list"></div>
+      <div id="image-sets-empty" class="empty-card empty-dashed" hidden>
+        <strong>No image sets yet</strong>
+        <p>Attach photos or a video in Content, then save them as a reusable set here.</p>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: HELP -->
   <div class="modal-backdrop" id="modal-help" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="help-title">
@@ -515,15 +577,15 @@
       </div>
       <div class="help-content">
         <h3>1. Add groups</h3>
-        <p>Open <strong>Add groups</strong> to paste Facebook group URLs or scan links from your open Facebook tab. Use <strong>+ Setup List</strong> to save reusable lists.</p>
+        <p>Open <strong>Add groups</strong> to paste URLs, scan your open Facebook tab, or import CSV/TXT files. Use <strong>+ Setup List</strong> for reusable lists.</p>
         <h3>2. Write with variations</h3>
         <p>Use <strong>{Hello|Hi|Hey}</strong> or the <strong>Spintax</strong> builder to randomize wording per group. Add extra tabs with <strong>+ Version</strong> to rotate whole posts.</p>
-        <h3>3. Formatting on Facebook</h3>
-        <p>B / I / U / H1 / H2 convert selected text to Unicode styles because Facebook group composers strip HTML formatting.</p>
-        <h3>4. Protection &amp; limits</h3>
-        <p>Pick <strong>Instant</strong> (5-10s), <strong>Balanced</strong> (30-90s), or <strong>Safe</strong> (90-210s) delay. Configure your daily limit in Settings.</p>
+        <h3>3. Media, Image Spintax &amp; Sets</h3>
+        <p>Attach up to 6 images (8 MB each) or a video (up to 40 MB). Enable <strong>Image Spintax</strong> for subtle per-group variation and fresh metadata, or pick multiple <strong>Image Sets</strong> so each group gets a random set.</p>
+        <h3>4. Timed comments &amp; Aa styles</h3>
+        <p>Add up to 3 comments per post (text, photo, or both, up to 24h later). <strong>Aa</strong> backgrounds apply to short text-only posts (under 130 chars, no media).</p>
         <h3>5. Current limits</h3>
-        <p>Media uploads, Buy &amp; Sell listings, and AI/MCP connectors are planned next and not included yet.</p>
+        <p>Page/Profile switching, Buy &amp; Sell listings, Auto Share, and AI/MCP connectors are planned in later phases.</p>
       </div>
     </div>
   </div>

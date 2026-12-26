@@ -11,8 +11,11 @@
     posts: 'fbp_posts',
     history: 'fbp_history',
     pending: 'fbp_pendingRun',
+    commentQueue: 'fbp_commentQueue',
+    activeComment: 'fbp_activeComment',
     templates: 'fbp_templates',
     wordSets: 'fbp_wordSets',
+    imageSets: 'fbp_imageSets',
     settings: 'fbp_settings',
     dailyCount: 'fbp_dailyCount',
   };
@@ -35,7 +38,19 @@
     dailyLimit: 25,
     retryOnce: true,
     naturalStartTime: true,
+    backgroundWindow: true,
+    imageSpintax: true,
+    imageSpintaxMirror: false,
   };
+
+  const FBP_BG_STYLES = [
+    { id: 'none', label: 'None', swatch: '#ffffff', match: [] },
+    { id: 'solid-purple', label: 'Purple', swatch: 'linear-gradient(135deg, #7c3aed, #c026d3)', match: ['purple', 'violet', 'magenta', 'ungu'] },
+    { id: 'solid-red', label: 'Red', swatch: '#dc2626', match: ['red', 'crimson', 'merah'] },
+    { id: 'solid-blue', label: 'Blue', swatch: 'linear-gradient(135deg, #2563eb, #0ea5e9)', match: ['blue', 'biru'] },
+    { id: 'gradient-warm', label: 'Warm', swatch: 'linear-gradient(135deg, #f97316, #ec4899)', match: ['orange', 'sunset', 'pink', 'oranye', 'merah muda'] },
+    { id: 'solid-dark', label: 'Dark', swatch: '#18181b', match: ['black', 'dark', 'hitam', 'gelap'] },
+  ];
 
   const NON_GROUP_SLUGS = new Set([
     'feed', 'discover', 'joins', 'create', 'notifications', 'search', 'categories', 'browse',
@@ -367,6 +382,90 @@
     }
   }
 
+  function fbpNormalizeComments(input) {
+    if (Array.isArray(input)) {
+      return input
+        .slice(0, 3)
+        .map((c) => {
+          if (typeof c === 'string') {
+            return { id: fbpGenId('cmt'), text: c.trim(), image: null, delayMinutes: 0 };
+          }
+          if (!c || typeof c !== 'object') return null;
+          const text = String(c.text || '').trim();
+          const image = c.image && typeof c.image.dataUrl === 'string' && c.image.dataUrl.startsWith('data:')
+            ? c.image
+            : null;
+          if (!text && !image) return null;
+          const delayMinutes = Math.max(0, Math.min(1440, Math.round(Number(c.delayMinutes) || 0)));
+          return { id: c.id || fbpGenId('cmt'), text, image, delayMinutes };
+        })
+        .filter(Boolean);
+    }
+    const legacy = String(input || '').trim();
+    if (!legacy) return [];
+    return [{ id: fbpGenId('cmt'), text: legacy, image: null, delayMinutes: 0 }];
+  }
+
+  function fbpFormatDelayLabel(delayMinutes) {
+    const m = Math.max(0, Math.round(Number(delayMinutes) || 0));
+    if (m === 0) return 'Immediately';
+    if (m < 60) return `${m}m later`;
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    return rem ? `${h}h ${rem}m later` : `${h}h later`;
+  }
+
+  function fbpNormalizePostPermalink(raw, origin) {
+    if (!raw || typeof raw !== 'string') return null;
+    try {
+      const base = origin && /^https?:\/\//i.test(origin) ? origin : 'https://www.facebook.com';
+      const u = new URL(raw, base);
+      if (!/^(www\.|m\.|mbasic\.|web\.)?facebook\.com$/i.test(u.hostname)) return null;
+      const p = u.pathname;
+      const isPermalink =
+        /\/groups\/[^/?#]+\/(posts|permalink)\/[^/?#]+/i.test(p) ||
+        u.searchParams.has('multi_permalinks') ||
+        u.searchParams.has('story_fbid');
+      if (!isPermalink) return null;
+      // Preserve only essential query params for story_fbid / multi_permalinks.
+      const clean = new URL(u.origin + p);
+      if (u.searchParams.has('multi_permalinks')) clean.searchParams.set('multi_permalinks', u.searchParams.get('multi_permalinks'));
+      if (u.searchParams.has('story_fbid')) clean.searchParams.set('story_fbid', u.searchParams.get('story_fbid'));
+      if (u.searchParams.has('id')) clean.searchParams.set('id', u.searchParams.get('id'));
+      return clean.toString();
+    } catch {
+      return null;
+    }
+  }
+
+  function fbpFindScheduleOverlaps(targetMs, posts, commentQueue, windowMin = 30) {
+    if (!targetMs) return [];
+    const windowMs = windowMin * 60 * 1000;
+    const warnings = [];
+    for (const p of Array.isArray(posts) ? posts : []) {
+      if (p && p.status === 'scheduled' && Math.abs((Number(p.runAt) || 0) - targetMs) <= windowMs) {
+        warnings.push(`Overlaps scheduled post (${fbpFormatNextRunLabel(p.runAt)})`);
+      }
+    }
+    for (const c of Array.isArray(commentQueue) ? commentQueue : []) {
+      if (c && c.status === 'waiting' && Math.abs((Number(c.dueAt) || 0) - targetMs) <= windowMs) {
+        warnings.push(`Overlaps queued comment #${c.slot || 1} (${fbpFormatNextRunLabel(c.dueAt)})`);
+      }
+    }
+    return warnings;
+  }
+
+  function fbpIsVideoItem(item) {
+    if (!item) return false;
+    const t = String(item.type || '').toLowerCase();
+    if (t.startsWith('video/')) return true;
+    return /\.(mp4|mov|webm|m4v)$/i.test(String(item.name || ''));
+  }
+
+  function fbpHasUrl(text) {
+    return /https?:\/\/[^\s]+/i.test(String(text || ''));
+  }
+
   function fbpDataUrlToFile(item) {
     if (!item || !item.dataUrl) return null;
     const match = String(item.dataUrl).match(/^data:([^;,]+)?;base64,(.*)$/);
@@ -382,6 +481,7 @@
     STORAGE: FBP_STORAGE,
     PROTECTION: FBP_PROTECTION,
     DEFAULT_SETTINGS: FBP_DEFAULT_SETTINGS,
+    BG_STYLES: FBP_BG_STYLES,
     FB_URL_PATTERNS: FBP_FB_URL_PATTERNS,
     normalizeGroupUrl: fbpNormalizeGroupUrl,
     groupUrlForOrigin: fbpGroupUrlForOrigin,
@@ -400,10 +500,16 @@
     findFailingGroups: fbpFindFailingGroups,
     runPreFlight: fbpRunPreFlight,
     formatNextRunLabel: fbpFormatNextRunLabel,
+    normalizeComments: fbpNormalizeComments,
+    formatDelayLabel: fbpFormatDelayLabel,
+    normalizePostPermalink: fbpNormalizePostPermalink,
+    findScheduleOverlaps: fbpFindScheduleOverlaps,
     todayKey: fbpTodayKey,
     nextRunAt: fbpNextRunAt,
     formatUnicode: fbpFormatUnicode,
     csvEscape: fbpCsvEscape,
+    isVideoItem: fbpIsVideoItem,
+    hasUrl: fbpHasUrl,
     dataUrlToFile: fbpDataUrlToFile,
     get: fbpStorageGet,
     set: fbpStorageSet,

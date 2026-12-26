@@ -371,13 +371,155 @@
   }
 
   function dialogHasImagePreview(scope) {
-    return Boolean(scope.querySelector('img[src^="blob:"], [aria-label*="Remove photo" i], [aria-label*="Edit photo" i]'));
+    return Boolean(
+      scope.querySelector(
+        'img[src^="blob:"], video, [aria-label*="Remove photo" i], [aria-label*="Remove video" i], [aria-label*="Edit photo" i]'
+      )
+    );
   }
 
-  async function attachImagesToComposer(composerEl, images) {
-    if (!images || !images.length) return { ok: true, count: 0 };
-    const files = images.map((item) => FBP.dataUrlToFile(item)).filter(Boolean);
-    if (!files.length) return { ok: false, reason: 'Could not decode image data.' };
+  async function applyImageSpintax(file, opts) {
+    // Only transform static raster images; skip videos and animated GIFs.
+    const mime = String(file?.type || '').toLowerCase();
+    if (!mime.startsWith('image/') || mime === 'image/gif' || mime === 'image/svg+xml') return file;
+    if (typeof createImageBitmap !== 'function') return file;
+
+    let bitmap = null;
+    try {
+      bitmap = await createImageBitmap(file);
+      const srcW = bitmap.width;
+      const srcH = bitmap.height;
+      if (srcW < 32 || srcH < 32) return file;
+
+      // Light crop (1% to 3% on each edge, keeps subject intact).
+      const cropFrac = 0.01 + Math.random() * 0.02;
+      const sx = Math.round(srcW * cropFrac * Math.random());
+      const sy = Math.round(srcH * cropFrac * Math.random());
+      const maxCropX = Math.max(2, Math.round(srcW * cropFrac * 2));
+      const maxCropY = Math.max(2, Math.round(srcH * cropFrac * 2));
+      const sw = Math.max(32, srcW - maxCropX);
+      const sh = Math.max(32, srcH - maxCropY);
+
+      const canvas = typeof OffscreenCanvas === 'function'
+        ? new OffscreenCanvas(sw, sh)
+        : Object.assign(document.createElement('canvas'), { width: sw, height: sh });
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return file;
+
+      // Subtle brightness/contrast jitter (0.96..1.04).
+      const bright = (0.96 + Math.random() * 0.08).toFixed(3);
+      const contrast = (0.96 + Math.random() * 0.08).toFixed(3);
+      if ('filter' in ctx) {
+        ctx.filter = `brightness(${bright}) contrast(${contrast})`;
+      }
+
+      if (opts?.mirror && Math.random() < 0.5) {
+        ctx.translate(sw, 0);
+        ctx.scale(-1, 1);
+      }
+
+      ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, sw, sh);
+      if ('filter' in ctx) ctx.filter = 'none';
+
+      // Minimal imperceptible noise (+-2 on ~1% of pixels).
+      const imgData = ctx.getImageData(0, 0, sw, sh);
+      const d = imgData.data;
+      const step = Math.max(4, Math.floor(d.length / 4000)) * 4;
+      for (let i = 0; i < d.length; i += step) {
+        const delta = Math.random() < 0.5 ? -2 : 2;
+        d[i] = Math.max(0, Math.min(255, d[i] + delta));
+        d[i + 1] = Math.max(0, Math.min(255, d[i + 1] + delta));
+        d[i + 2] = Math.max(0, Math.min(255, d[i + 2] + delta));
+      }
+      ctx.putImageData(imgData, 0, 0);
+
+      // Re-encode to fresh JPEG/PNG (strips original EXIF metadata).
+      const outMime = mime === 'image/png' ? 'image/png' : 'image/jpeg';
+      const quality = outMime === 'image/jpeg' ? 0.88 + Math.random() * 0.08 : undefined;
+      const blob = typeof canvas.convertToBlob === 'function'
+        ? await canvas.convertToBlob({ type: outMime, quality })
+        : await new Promise((res) => canvas.toBlob(res, outMime, quality));
+      if (!blob) return file;
+
+      const ext = outMime === 'image/png' ? 'png' : 'jpg';
+      const freshName = `photo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
+      return new File([blob], freshName, { type: outMime });
+    } catch (err) {
+      console.warn('[FB Poster] Image Spintax skipped:', err);
+      return file;
+    } finally {
+      if (bitmap && typeof bitmap.close === 'function') bitmap.close();
+    }
+  }
+
+  async function waitForLinkPreview(scope, timeoutMs = 5000) {
+    if (!scope) return false;
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const hasPreview = Boolean(
+        scope.querySelector(
+          '[aria-label*="Remove link preview" i], [aria-label*="Hapus pratinjau" i], a[role="link"] img, [data-testid*="link_preview" i]'
+        )
+      );
+      if (hasPreview) {
+        console.log('[FB Poster] Link preview detected.');
+        return true;
+      }
+      if (cancelRequested) return false;
+      await sleep(350);
+    }
+    return false;
+  }
+
+  async function applyBackgroundStyle(composerEl, bgStyleId) {
+    if (!bgStyleId || bgStyleId === 'none') return false;
+    const preset = (FBP.BG_STYLES || []).find((s) => s.id === bgStyleId);
+    if (!preset || !preset.match?.length) return false;
+
+    const scope = composerEl?.closest('div[role="dialog"]') || document;
+    // Open the Aa background options bar if hidden.
+    const showBtns = scope.querySelectorAll('div[role="button"], button');
+    for (const btn of showBtns) {
+      if (!isVisible(btn)) continue;
+      const lbl = (btn.getAttribute('aria-label') || '').toLowerCase();
+      if (lbl.includes('background') || lbl.includes('latar belakang')) {
+        btn.click();
+        await sleep(350);
+        break;
+      }
+    }
+
+    // Find a swatch matching the preset's keywords.
+    const swatches = scope.querySelectorAll('div[role="button"], button');
+    for (const sw of swatches) {
+      if (!isVisible(sw)) continue;
+      const lbl = (sw.getAttribute('aria-label') || '').toLowerCase();
+      if (preset.match.some((kw) => lbl.includes(kw))) {
+        console.log('[FB Poster] Applying background style:', preset.label);
+        sw.click();
+        await sleep(300);
+        return true;
+      }
+    }
+    console.log('[FB Poster] Background style swatch not matched:', preset.label);
+    return false;
+  }
+
+  async function attachImagesToComposer(composerEl, images, mediaOpts) {
+    if (!images || !images.length) return { ok: true, count: 0, hasVideo: false };
+    let files = images.map((item) => FBP.dataUrlToFile(item)).filter(Boolean);
+    if (!files.length) return { ok: false, reason: 'Could not decode media data.' };
+
+    const hasVideo = files.some((f) => String(f.type || '').startsWith('video/'));
+
+    // Apply per-group Image Spintax transform to static images when enabled.
+    if (mediaOpts?.imageSpintax) {
+      const transformed = [];
+      for (const f of files) {
+        transformed.push(await applyImageSpintax(f, { mirror: Boolean(mediaOpts.imageSpintaxMirror) }));
+      }
+      files = transformed;
+    }
 
     const scope = composerEl?.closest('div[role="dialog"]') || document;
     let fileInput = findDialogFileInput(scope);
@@ -398,11 +540,11 @@
     if (fileInput) {
       fileInput.files = dt.files;
       fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-      await sleep(1500);
-      if (dialogHasImagePreview(scope)) return { ok: true, count: files.length };
+      await sleep(hasVideo ? 2500 : 1500);
+      if (dialogHasImagePreview(scope)) return { ok: true, count: files.length, hasVideo };
       // Give Facebook a little more time to render the preview before trying drop fallback.
-      await sleep(1200);
-      if (dialogHasImagePreview(scope)) return { ok: true, count: files.length };
+      await sleep(hasVideo ? 2000 : 1200);
+      if (dialogHasImagePreview(scope)) return { ok: true, count: files.length, hasVideo };
     }
 
     // Fallback: synthetic drop onto the composer dialog.
@@ -411,13 +553,13 @@
       dropTarget.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
       dropTarget.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
       dropTarget.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
-      await sleep(2000);
-      if (dialogHasImagePreview(scope)) return { ok: true, count: files.length };
+      await sleep(hasVideo ? 2500 : 2000);
+      if (dialogHasImagePreview(scope)) return { ok: true, count: files.length, hasVideo };
     } catch {}
 
     return fileInput
-      ? { ok: true, count: files.length } // File input accepted files even if preview selector differs.
-      : { ok: false, reason: 'Could not find Facebook photo upload input.' };
+      ? { ok: true, count: files.length, hasVideo } // File input accepted files even if preview selector differs.
+      : { ok: false, reason: 'Could not find Facebook media upload input.' };
   }
 
   async function waitForEnabledPostButton(composerEl, timeoutMs = 20000) {
@@ -632,73 +774,126 @@
     return null;
   }
 
-  async function tryPostFirstComment(comment, beforeNodes, beforeDialogs, postedText) {
-    if (!comment) return 'skipped';
+  function extractPostPermalink(scope) {
+    const pageLink = FBP.normalizePostPermalink(location.href, location.origin);
+    if (pageLink) return pageLink;
+    if (!scope || !scope.querySelectorAll) return null;
+    const links = scope.querySelectorAll(
+      'a[href*="/posts/"], a[href*="/permalink/"], a[href*="multi_permalinks="], a[href*="story_fbid="]'
+    );
+    for (const a of links) {
+      const norm = FBP.normalizePostPermalink(a.href, location.origin);
+      if (norm) return norm;
+    }
+    return null;
+  }
 
-    // Wait for Facebook to either show pending approval, a "View post" toast, or the new post card.
-    let targetCard = null;
-    const start = Date.now();
-    while (Date.now() - start < 12000) {
-      if (cancelRequested) return 'cancelled';
-      if (detectPendingApproval()) {
-        console.log('[FB Poster] Detected pending admin approval; skipping comment.');
-        return 'pending-approval';
+  function findCommentPhotoInput(commentBox) {
+    const scope =
+      commentBox.closest('form') ||
+      commentBox.closest('div[role="article"]') ||
+      commentBox.closest('div[role="dialog"]') ||
+      commentBox.parentElement?.parentElement ||
+      document;
+    const inputs = scope.querySelectorAll('input[type="file"]');
+    for (const input of inputs) {
+      const accept = (input.getAttribute('accept') || '').toLowerCase();
+      if (!accept || accept.includes('image')) return input;
+    }
+    return null;
+  }
+
+  function findCommentPhotoButton(commentBox) {
+    const scope =
+      commentBox.closest('form') ||
+      commentBox.closest('div[role="article"]') ||
+      commentBox.closest('div[role="dialog"]') ||
+      commentBox.parentElement?.parentElement;
+    if (!scope) return null;
+    const btns = scope.querySelectorAll('div[role="button"], button');
+    for (const btn of btns) {
+      if (!isVisible(btn)) continue;
+      const label = (btn.getAttribute('aria-label') || btn.title || '').trim().toLowerCase();
+      if (
+        label.includes('attach a photo') ||
+        label.includes('insert a photo') ||
+        label.includes('photo or video') ||
+        label.includes('lampirkan foto') ||
+        label.includes('foto atau video')
+      ) {
+        return btn;
       }
-      targetCard = findNewlyPostedArticle(beforeNodes, postedText);
-      if (targetCard) {
-        console.log('[FB Poster] Found newly posted card:', targetCard);
-        break;
+    }
+    return null;
+  }
+
+  async function attachImageToCommentBox(commentBox, image) {
+    if (!image || !image.dataUrl) return { ok: true };
+    const file = FBP.dataUrlToFile(image);
+    if (!file) return { ok: false, reason: 'comment-image-decode-failed' };
+
+    let input = findCommentPhotoInput(commentBox);
+    if (!input) {
+      const btn = findCommentPhotoButton(commentBox);
+      if (btn) {
+        btn.click();
+        await sleep(500);
+        input = findCommentPhotoInput(commentBox);
       }
-      const viewLink = findViewPostToastLink();
-      if (viewLink) {
-        console.log('[FB Poster] Clicking View post toast link');
-        viewLink.click();
-        await sleep(1500);
-        const foundInDialog = findCommentBoxAnywhere(null, beforeDialogs);
-        if (foundInDialog) {
-          targetCard = foundInDialog.scope;
-          break;
-        }
-      }
-      await sleep(500);
     }
 
-    if (!targetCard) {
-      console.warn('[FB Poster] Could not locate newly posted card.');
-      return 'new-post-not-found';
+    const dt = new DataTransfer();
+    dt.items.add(file);
+
+    if (input) {
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      await sleep(1600);
+      return { ok: true };
     }
 
-    let hit = findCommentBoxAnywhere(targetCard, beforeDialogs);
-    if (!hit) {
-      const openBtn = findCommentOpenButton(targetCard);
-      if (openBtn) {
-        console.log('[FB Poster] Clicking Comment button to open comment box');
-        openBtn.click();
-        const waitStart = Date.now();
-        while (Date.now() - waitStart < 4500) {
-          hit = findCommentBoxAnywhere(targetCard, beforeDialogs);
-          if (hit) break;
-          await sleep(350);
-        }
-      }
+    // Fallback: paste image directly into comment textbox.
+    try {
+      commentBox.focus();
+      commentBox.dispatchEvent(new ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: dt,
+      }));
+      await sleep(1600);
+      return { ok: true };
+    } catch {
+      return { ok: false, reason: 'comment-photo-input-not-found' };
     }
+  }
 
-    if (!hit) {
-      console.warn('[FB Poster] Comment box not found inside target card or opened dialog.');
-      return 'comment-box-not-found';
-    }
-
-    const { box: commentBox, scope: verifyScope } = hit;
+  async function submitSingleComment(commentBox, verifyScope, commentText, commentImage) {
     commentBox.scrollIntoView({ behavior: 'instant', block: 'center' });
     await sleep(250);
 
-    const inserted = await insertIntoLexicalComposer(commentBox, comment);
-    if (!inserted) return 'comment-insert-failed';
+    if (commentText) {
+      const inserted = await insertIntoLexicalComposer(commentBox, commentText);
+      if (!inserted) return 'comment-insert-failed';
+    }
+
+    if (commentImage) {
+      const imgRes = await attachImageToCommentBox(commentBox, commentImage);
+      if (!imgRes.ok) return imgRes.reason;
+    }
 
     await sleep(450);
 
-    // Prefer clicking an explicit enabled submit button; otherwise press Enter.
-    const submitBtn = findCommentSubmitButton(commentBox);
+    // Wait for enabled submit button (especially important while uploading a comment photo).
+    const maxWait = commentImage ? 15000 : 1200;
+    const waitStart = Date.now();
+    let submitBtn = null;
+    while (Date.now() - waitStart < maxWait) {
+      submitBtn = findCommentSubmitButton(commentBox);
+      if (submitBtn) break;
+      if (cancelRequested) return 'cancelled';
+      await sleep(350);
+    }
+
     if (submitBtn) {
       console.log('[FB Poster] Clicking comment submit button');
       submitBtn.click();
@@ -719,7 +914,7 @@
 
     // Verify comment cleared from the box or appeared in the post/dialog.
     const verifyStart = Date.now();
-    const commentSnippet = comment.replace(/\s+/g, ' ').trim().slice(0, 24).toLowerCase();
+    const commentSnippet = String(commentText || '').replace(/\s+/g, ' ').trim().slice(0, 24).toLowerCase();
     while (Date.now() - verifyStart < 6000) {
       if (!commentBox.isConnected || !composerHasText(commentBox)) return 'ok';
       if (
@@ -734,52 +929,242 @@
     return 'comment-submit-unconfirmed';
   }
 
-  async function postOnceToCurrentGroup(text, comment, images) {
+  async function locateNewPostCard(beforeNodes, beforeDialogs, postedText) {
+    let targetCard = null;
+    const start = Date.now();
+    while (Date.now() - start < 12000) {
+      if (cancelRequested) return { status: 'cancelled' };
+      if (detectPendingApproval()) {
+        console.log('[FB Poster] Detected pending admin approval; skipping comment.');
+        return { status: 'pending-approval' };
+      }
+      targetCard = findNewlyPostedArticle(beforeNodes, postedText);
+      if (targetCard) {
+        console.log('[FB Poster] Found newly posted card:', targetCard);
+        return { status: 'ok', card: targetCard, permalink: extractPostPermalink(targetCard) };
+      }
+      const viewLink = findViewPostToastLink();
+      if (viewLink) {
+        console.log('[FB Poster] Clicking View post toast link');
+        const href = FBP.normalizePostPermalink(viewLink.href, location.origin);
+        viewLink.click();
+        await sleep(1500);
+        const foundInDialog = findCommentBoxAnywhere(null, beforeDialogs);
+        if (foundInDialog) {
+          return {
+            status: 'ok',
+            card: foundInDialog.scope,
+            permalink: href || extractPostPermalink(foundInDialog.scope),
+          };
+        }
+      }
+      await sleep(500);
+    }
+    return { status: 'new-post-not-found' };
+  }
+
+  async function openCommentBoxInCard(targetCard, beforeDialogs) {
+    let hit = findCommentBoxAnywhere(targetCard, beforeDialogs);
+    if (!hit) {
+      const openBtn = findCommentOpenButton(targetCard);
+      if (openBtn) {
+        console.log('[FB Poster] Clicking Comment button to open comment box');
+        openBtn.click();
+        const waitStart = Date.now();
+        while (Date.now() - waitStart < 4500) {
+          hit = findCommentBoxAnywhere(targetCard, beforeDialogs);
+          if (hit) break;
+          await sleep(350);
+        }
+      }
+    }
+    return hit;
+  }
+
+  async function postOnceToCurrentGroup(text, comments, images, runMeta) {
     const composer = await openComposer();
     if (!composer) return { ok: false, reason: 'Composer not found (log in or verify group posting permission).' };
 
     const dialogEl = composer.closest('div[role="dialog"]');
-    const beforeNodes = comment ? snapshotArticleNodes() : null;
-    const beforeDialogs = comment ? snapshotDialogs() : null;
+    const hasComments = Array.isArray(comments) && comments.length > 0;
+    const beforeNodes = hasComments ? snapshotArticleNodes() : null;
+    const beforeDialogs = hasComments ? snapshotDialogs() : null;
+    const hasMedia = Boolean(images && images.length);
+    let hasVideo = false;
+
+    // Text background style only works on short text-only posts without media.
+    if (!hasMedia && text && text.length <= 130 && runMeta?.bgStyle && runMeta.bgStyle !== 'none') {
+      await applyBackgroundStyle(composer, runMeta.bgStyle);
+    }
 
     if (text) {
       const inserted = await insertIntoLexicalComposer(composer, text);
       if (!inserted) return { ok: false, reason: 'Could not insert text into composer.' };
     }
 
-    if (images && images.length) {
-      const imgRes = await attachImagesToComposer(composer, images);
+    if (hasMedia) {
+      const imgRes = await attachImagesToComposer(composer, images, {
+        imageSpintax: runMeta?.imageSpintax,
+        imageSpintaxMirror: runMeta?.imageSpintaxMirror,
+      });
       if (!imgRes.ok) return { ok: false, reason: imgRes.reason };
+      hasVideo = Boolean(imgRes.hasVideo);
+    } else if (text && FBP.hasUrl(text) && dialogEl) {
+      // Wait briefly for Facebook to attach a link preview card before publishing.
+      await waitForLinkPreview(dialogEl, 5000);
     }
 
     await sleep(900);
-    const postBtn = await waitForEnabledPostButton(composer, images && images.length ? 20000 : 8000);
+    const postTimeout = hasVideo ? 45000 : (hasMedia ? 20000 : 8000);
+    const postBtn = await waitForEnabledPostButton(composer, postTimeout);
     if (!postBtn) return { ok: false, reason: 'Post button not found or stayed disabled.' };
 
     postBtn.click();
 
-    // Wait for composer dialog to close before attempting the first comment or moving on.
+    // Wait for composer dialog to close before attempting comments or moving on.
     if (dialogEl) {
-      await waitForDialogClose(dialogEl, 15000);
+      await waitForDialogClose(dialogEl, hasVideo ? 25000 : 15000);
     } else {
-      await sleep(images && images.length ? 4000 : 3000);
+      await sleep(hasVideo ? 6000 : (hasMedia ? 4000 : 3000));
     }
 
     let commentStatus = 'skipped';
-    if (comment) {
+    let commentsPostedCount = 0;
+    let commentsQueuedCount = 0;
+
+    if (hasComments) {
       await sleep(1000);
-      commentStatus = await tryPostFirstComment(comment, beforeNodes || new Set(), beforeDialogs || new Set(), text);
+      const located = await locateNewPostCard(beforeNodes || new Set(), beforeDialogs || new Set(), text);
+      if (located.status !== 'ok') {
+        return { ok: true, commentStatus: located.status, commentsPostedCount: 0, commentsQueuedCount: 0 };
+      }
+
+      const immediate = [];
+      const delayed = [];
+      comments.forEach((c, idx) => {
+        const entry = { ...c, slot: idx + 1 };
+        if ((Number(c.delayMinutes) || 0) > 0) delayed.push(entry);
+        else immediate.push(entry);
+      });
+
+      // Run immediate comments sequentially.
+      for (const c of immediate) {
+        const hit = await openCommentBoxInCard(located.card, beforeDialogs);
+        if (!hit) {
+          commentStatus = 'comment-box-not-found';
+          break;
+        }
+        const resolvedText = c.text ? FBP.spintax(c.text) : '';
+        const status = await submitSingleComment(hit.box, hit.scope, resolvedText, c.image);
+        commentStatus = status;
+        if (status === 'ok') {
+          commentsPostedCount++;
+          await sleep(1200);
+        } else {
+          break;
+        }
+      }
+
+      // Queue delayed comments against this group's exact permalink.
+      if (delayed.length) {
+        const permalink = located.permalink || extractPostPermalink(located.card);
+        if (permalink) {
+          const postedAt = Date.now();
+          const items = delayed.map((c) => ({
+            runId: runMeta?.runId || '',
+            postUrl: permalink,
+            groupUrl: runMeta?.groupUrl || '',
+            text: c.text ? FBP.spintax(c.text) : '',
+            image: c.image || null,
+            dueAt: postedAt + Number(c.delayMinutes) * 60 * 1000,
+            delayMinutes: Number(c.delayMinutes),
+            slot: c.slot,
+          }));
+          try {
+            await chrome.runtime.sendMessage({ type: 'QUEUE_COMMENTS', items });
+            commentsQueuedCount = items.length;
+            if (commentStatus === 'skipped') commentStatus = 'queued';
+          } catch {}
+        } else if (commentStatus === 'skipped') {
+          commentStatus = 'permalink-not-found';
+        }
+      }
     }
-    return { ok: true, commentStatus };
+
+    return { ok: true, commentStatus, commentsPostedCount, commentsQueuedCount };
   }
 
-  function pickImages(pending) {
-    const imgs = Array.isArray(pending.images) ? pending.images : [];
-    if (!imgs.length) return [];
-    if (pending.imageMode === 'random' && imgs.length > 1) {
-      return [imgs[Math.floor(Math.random() * imgs.length)]];
+  async function executeActiveComment() {
+    if (runningLock) return;
+    const item = await FBP.get(FBP.STORAGE.activeComment, null);
+    if (!item || item.status !== 'running') return;
+
+    runningLock = true;
+    try {
+      showToast(`Timed comment #${item.slot || 1}`, FBP.groupLabel(item.groupUrl), false);
+      await sleep(1200);
+
+      // Look for the comment box on the opened permalink page.
+      let commentBox = findCommentBoxIn(document);
+      if (!commentBox) {
+        const openBtn = findCommentOpenButton(document);
+        if (openBtn) {
+          openBtn.click();
+          await sleep(800);
+          commentBox = findCommentBoxIn(document);
+        }
+      }
+
+      if (!commentBox) {
+        await addHistory({
+          group: item.groupUrl || item.postUrl,
+          status: 'ok',
+          commentPosted: false,
+          at: Date.now(),
+          reason: `Timed comment #${item.slot || 1} failed: comment box not found`,
+        });
+        safeSend({ type: 'COMMENT_DONE', id: item.id, ok: false, note: 'Comment box not found' });
+        showToast('Timed comment missed', 'Comment box not found', false);
+        setTimeout(hideToast, 3500);
+        return;
+      }
+
+      const verifyScope = commentBox.closest('div[role="dialog"]') || commentBox.closest('div[role="article"]') || document.body;
+      const status = await submitSingleComment(commentBox, verifyScope, item.text || '', item.image || null);
+      const ok = status === 'ok';
+      await addHistory({
+        group: item.groupUrl || item.postUrl,
+        status: 'ok',
+        commentPosted: ok,
+        at: Date.now(),
+        reason: ok
+          ? `Timed comment #${item.slot || 1} posted`
+          : `Timed comment #${item.slot || 1}: ${FBP.friendlyReason(status)}`,
+      });
+      safeSend({ type: 'COMMENT_DONE', id: item.id, ok, note: ok ? 'Comment posted' : FBP.friendlyReason(status) });
+      showToast(ok ? 'Timed comment posted' : 'Timed comment failed', FBP.groupLabel(item.groupUrl), false);
+      setTimeout(hideToast, 3500);
+    } finally {
+      runningLock = false;
     }
-    return imgs;
+  }
+
+  function pickMediaForGroup(pending) {
+    const sets = Array.isArray(pending.imageSets) ? pending.imageSets.filter((s) => s?.items?.length) : [];
+    if (sets.length) {
+      let chosenIdx = 0;
+      if (sets.length > 1) {
+        const candidates = sets.map((_, i) => i).filter((i) => i !== pending.lastSetIndex);
+        chosenIdx = candidates[Math.floor(Math.random() * candidates.length)];
+      }
+      return { setIndex: chosenIdx, items: sets[chosenIdx].items };
+    }
+    const imgs = Array.isArray(pending.images) ? pending.images : [];
+    if (!imgs.length) return { setIndex: -1, items: [] };
+    if (pending.imageMode === 'random' && imgs.length > 1) {
+      return { setIndex: -1, items: [imgs[Math.floor(Math.random() * imgs.length)]] };
+    }
+    return { setIndex: -1, items: imgs };
   }
 
   /* ---------- version & spintax picking ---------- */
@@ -815,7 +1200,8 @@
     pending.status = status;
     pending.message = message;
     pending.nextPostAt = null;
-    pending.images = []; // Free stored image blobs once run finishes.
+    pending.images = []; // Free stored media blobs once run finishes.
+    pending.imageSets = [];
     pending.updatedAt = Date.now();
     await FBP.set(FBP.STORAGE.pending, pending);
 
@@ -879,8 +1265,11 @@
         }
 
         const version = pickVersion(pending);
-        const comment = pending.comment ? FBP.spintax(pending.comment) : '';
-        const selectedImages = pickImages(pending);
+        const commentList = FBP.normalizeComments(
+          Array.isArray(pending.comments) && pending.comments.length ? pending.comments : pending.comment
+        );
+        const mediaChoice = pickMediaForGroup(pending);
+        const selectedImages = mediaChoice.items;
         await updatePending((p) => {
           p.message = `${stepLabel} Posting to ${FBP.groupLabel(targetUrl)}...`;
           if (Array.isArray(p.groupStates) && p.groupStates[p.index]) {
@@ -890,7 +1279,13 @@
         });
         showToast(`${stepLabel} Posting...`, FBP.groupLabel(targetUrl), true);
 
-        const result = await postOnceToCurrentGroup(version.text, comment, selectedImages);
+        const result = await postOnceToCurrentGroup(version.text, commentList, selectedImages, {
+          runId: pending.runId,
+          groupUrl: targetUrl,
+          imageSpintax: pending.imageSpintax,
+          imageSpintaxMirror: pending.imageSpintaxMirror,
+          bgStyle: pending.bgStyle,
+        });
 
         if (cancelRequested) return;
 
@@ -911,10 +1306,20 @@
         }
 
         const commentNote = (() => {
+          const parts = [];
+          if (result.commentsPostedCount > 0) {
+            parts.push(`${result.commentsPostedCount} comment${result.commentsPostedCount === 1 ? '' : 's'} posted`);
+          }
+          if (result.commentsQueuedCount > 0) {
+            parts.push(`${result.commentsQueuedCount} timed comment${result.commentsQueuedCount === 1 ? '' : 's'} queued`);
+          }
           const cs = result.commentStatus;
-          if (!cs || cs === 'skipped') return '';
-          if (cs === 'ok') return 'First comment posted';
-          return FBP.friendlyReason(cs);
+          if (cs && cs !== 'skipped' && cs !== 'ok' && cs !== 'queued') {
+            parts.push(cs === 'permalink-not-found'
+              ? 'Could not find post permalink for timed comment'
+              : FBP.friendlyReason(cs));
+          }
+          return parts.join('; ');
         })();
 
         const isPendingApproval = result.ok && result.commentStatus === 'pending-approval';
@@ -922,7 +1327,9 @@
           group: targetUrl,
           status: result.ok ? 'ok' : 'failed',
           pendingApproval: isPendingApproval,
-          commentPosted: result.ok && result.commentStatus === 'ok',
+          commentPosted: result.ok && (result.commentsPostedCount || 0) > 0,
+          commentsPostedCount: result.commentsPostedCount || 0,
+          commentsQueuedCount: result.commentsQueuedCount || 0,
           at: Date.now(),
           reason: result.ok ? commentNote : FBP.friendlyReason(result.reason),
           versionIndex: version.index,
@@ -946,6 +1353,7 @@
             p.groupStates[p.index].note = entry.reason || (result.ok ? 'Posted' : 'Failed');
           }
           p.lastVersionIndex = version.index;
+          if (mediaChoice.setIndex >= 0) p.lastSetIndex = mediaChoice.setIndex;
           p.attempt = 0;
           p.index++;
           p.message = result.ok
@@ -1026,6 +1434,12 @@
       return;
     }
 
+    if (msg.type === 'RUN_COMMENT') {
+      executeActiveComment();
+      sendResponse({ ok: true });
+      return;
+    }
+
     if (msg.type === 'RUN_STOP') {
       cancelRequested = true;
       clearTimers();
@@ -1042,6 +1456,8 @@
       if (res?.shouldResume) {
         cancelRequested = false;
         executeNextGroup();
+      } else if (res?.shouldRunComment) {
+        executeActiveComment();
       }
     });
   } catch {

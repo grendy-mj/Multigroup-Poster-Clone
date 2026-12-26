@@ -14,12 +14,18 @@
 
   const MAX_IMAGES = 6;
   const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+  const MAX_VIDEO_BYTES = 40 * 1024 * 1024;
 
   // Runtime UI state (all persistent state lives in chrome.storage.local).
   let versions = [''];
   let activeVersionIdx = 0;
   let draftImages = [];
   let imageMode = 'all'; // 'all' | 'random'
+  let imageSets = [];
+  let selectedSetIds = [];
+  let bgStyle = 'none';
+  let draftComments = [{ id: FBP.genId('cmt'), text: '', image: null, delayMinutes: 0 }];
+  let pendingCommentImgIdx = -1;
   let activeGroups = [];
   let groupLists = [];
   let activeListId = '';
@@ -51,10 +57,16 @@
     composerHint: $('composer-hint'),
     versionBar: $('version-bar'),
     postText: $('post-text'),
-    firstComment: $('first-comment'),
     commentBody: $('comment-body'),
     commentPlus: $('comment-plus'),
     btnToggleComment: $('btn-toggle-comment'),
+    commentToggleLabel: $('comment-toggle-label'),
+    commentWaitingMeta: $('comment-waiting-meta'),
+    commentsWaitingBar: $('comments-waiting-bar'),
+    commentsWaitingText: $('comments-waiting-text'),
+    commentsList: $('comments-list'),
+    btnAddComment: $('btn-add-comment'),
+    commentImageInput: $('comment-image-input'),
     protectionBody: $('protection-body'),
     btnToggleProtection: $('btn-toggle-protection'),
     protDot: $('prot-dot'),
@@ -65,6 +77,7 @@
     customMaxSec: $('custom-max-sec'),
     customJitterSec: $('custom-jitter-sec'),
     shuffleGroups: $('shuffle-groups'),
+    backgroundWindow: $('background-window'),
     pacingMeta: $('pacing-meta'),
     emojiPopover: $('emoji-popover'),
     btnEmoji: $('btn-emoji'),
@@ -74,8 +87,18 @@
     imageCount: $('image-count'),
     btnImageMode: $('btn-image-mode'),
     btnClearImages: $('btn-clear-images'),
+    chkImageSpintax: $('chk-image-spintax'),
+    chkImageMirror: $('chk-image-mirror'),
+    btnFooterSets: $('btn-footer-sets'),
+    btnBgStyle: $('btn-bg-style'),
+    bgPopover: $('bg-popover'),
+    imgsetName: $('imgset-name'),
+    imageSetsList: $('image-sets-list'),
+    imageSetsEmpty: $('image-sets-empty'),
     queueList: $('queue-list'),
     queueEmpty: $('queue-empty'),
+    queueCommentsSection: $('queue-comments-section'),
+    queueCommentsList: $('queue-comments-list'),
     tplName: $('tpl-name'),
     templatesList: $('templates-list'),
     templatesEmpty: $('templates-empty'),
@@ -93,6 +116,7 @@
     schedNatural: $('sched-natural'),
     schedTz: $('sched-tz'),
     schedNextRun: $('sched-next-run'),
+    schedOverlapWarning: $('sched-overlap-warning'),
     preflightWarnings: $('preflight-warnings'),
     historyFilter: $('history-filter'),
     btnRemoveFailing: $('btn-remove-failing'),
@@ -253,6 +277,7 @@
     els.customMaxSec.value = String(settingsCache.customMaxSec ?? 120);
     els.customJitterSec.value = String(settingsCache.jitterSec ?? 15);
     els.shuffleGroups.checked = Boolean(settingsCache.shuffleGroups);
+    els.backgroundWindow.checked = settingsCache.backgroundWindow !== false;
 
     const bpEvery = Number(settingsCache.batchPauseEvery) || 0;
     const bpMin = Number(settingsCache.batchPauseMin) || 2;
@@ -419,9 +444,12 @@
   }
 
   function renderImages() {
-    if (!draftImages.length) {
+    const hasFlat = draftImages.length > 0;
+    const hasSets = selectedSetIds.length > 0;
+    if (!hasFlat && !hasSets) {
       els.imageStrip.hidden = true;
       els.imageThumbs.innerHTML = '';
+      els.btnFooterSets.textContent = 'Sets';
       return;
     }
     els.imageStrip.hidden = false;
@@ -429,27 +457,48 @@
     draftImages.forEach((img, idx) => {
       const wrap = document.createElement('div');
       wrap.className = 'img-thumb';
-      const el = document.createElement('img');
-      el.src = img.dataUrl;
-      el.alt = img.name || `Image ${idx + 1}`;
-      el.width = 60;
-      el.height = 60;
+      if (FBP.isVideoItem(img)) {
+        const badge = document.createElement('div');
+        badge.className = 'video-badge';
+        badge.textContent = 'VIDEO';
+        badge.title = img.name || 'Video';
+        wrap.appendChild(badge);
+      } else {
+        const el = document.createElement('img');
+        el.src = img.dataUrl;
+        el.alt = img.name || `Image ${idx + 1}`;
+        el.width = 60;
+        el.height = 60;
+        wrap.appendChild(el);
+      }
       const rm = document.createElement('button');
       rm.type = 'button';
       rm.className = 'img-remove';
-      rm.setAttribute('aria-label', `Remove ${img.name || 'image'}`);
+      rm.setAttribute('aria-label', `Remove ${img.name || 'media'}`);
       rm.textContent = '×';
       rm.addEventListener('click', () => {
         draftImages.splice(idx, 1);
         renderImages();
       });
-      wrap.appendChild(el);
       wrap.appendChild(rm);
       els.imageThumbs.appendChild(wrap);
     });
-    els.imageCount.textContent = `${draftImages.length} image${draftImages.length === 1 ? '' : 's'}`;
-    els.btnImageMode.hidden = draftImages.length < 2;
+    const parts = [];
+    if (draftImages.length) {
+      const vidCount = draftImages.filter(FBP.isVideoItem).length;
+      const imgCount = draftImages.length - vidCount;
+      if (imgCount) parts.push(`${imgCount} img`);
+      if (vidCount) parts.push(`${vidCount} vid`);
+    }
+    if (selectedSetIds.length) {
+      parts.push(`${selectedSetIds.length} set${selectedSetIds.length === 1 ? '' : 's'} active`);
+    }
+    els.imageCount.textContent = parts.join(' · ') || '0 files';
+    els.btnFooterSets.textContent = selectedSetIds.length ? `Sets (${selectedSetIds.length})` : 'Sets';
+    els.btnImageMode.hidden = draftImages.length < 2 || selectedSetIds.length > 0;
     els.btnImageMode.textContent = imageMode === 'random' ? 'Random 1 per group' : 'All images';
+    els.chkImageSpintax.checked = settingsCache.imageSpintax !== false;
+    els.chkImageMirror.checked = Boolean(settingsCache.imageSpintaxMirror);
   }
 
   async function handleImageSelection(fileList) {
@@ -458,23 +507,26 @@
     let added = 0;
     for (const file of incoming) {
       if (draftImages.length >= MAX_IMAGES) {
-        showNotice(`Maximum ${MAX_IMAGES} images per post.`, 'err');
+        showNotice(`Maximum ${MAX_IMAGES} media files per post.`, 'err');
         break;
       }
-      if (!file.type.startsWith('image/')) {
-        showNotice(`Skipped ${file.name}: not an image.`, 'err');
+      const isImg = file.type.startsWith('image/');
+      const isVid = file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(file.name);
+      if (!isImg && !isVid) {
+        showNotice(`Skipped ${file.name}: unsupported file type.`, 'err');
         continue;
       }
-      if (file.size > MAX_IMAGE_BYTES) {
-        showNotice(`Skipped ${file.name}: larger than 8 MB.`, 'err');
+      const cap = isVid ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
+      if (file.size > cap) {
+        showNotice(`Skipped ${file.name}: larger than ${isVid ? '40' : '8'} MB.`, 'err');
         continue;
       }
       try {
         const dataUrl = await readFileAsDataUrl(file);
         draftImages.push({
-          id: FBP.genId('img'),
+          id: FBP.genId(isVid ? 'vid' : 'img'),
           name: file.name,
-          type: file.type,
+          type: file.type || (isVid ? 'video/mp4' : 'image/png'),
           dataUrl,
         });
         added++;
@@ -484,7 +536,356 @@
     }
     els.imageInput.value = '';
     renderImages();
-    if (added) showNotice(`Attached ${added} image${added === 1 ? '' : 's'}.`, 'ok');
+    if (added) showNotice(`Attached ${added} file${added === 1 ? '' : 's'}.`, 'ok');
+  }
+
+  /* ---------- image sets ---------- */
+  async function renderImageSets() {
+    imageSets = await FBP.get(FBP.STORAGE.imageSets, []);
+    // Prune deleted IDs from selection.
+    const validIds = new Set(imageSets.map((s) => s.id));
+    selectedSetIds = selectedSetIds.filter((id) => validIds.has(id));
+    els.imageSetsList.innerHTML = '';
+    els.imageSetsEmpty.hidden = imageSets.length > 0;
+
+    imageSets.forEach((set) => {
+      const card = document.createElement('div');
+      card.className = 'item-card';
+      const row = document.createElement('div');
+      row.className = 'imgset-row';
+      const label = document.createElement('label');
+      label.className = 'imgset-check';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = selectedSetIds.includes(set.id);
+      cb.addEventListener('change', () => {
+        if (cb.checked) {
+          if (!selectedSetIds.includes(set.id)) selectedSetIds.push(set.id);
+        } else {
+          selectedSetIds = selectedSetIds.filter((id) => id !== set.id);
+        }
+        renderImages();
+      });
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = set.name || 'Untitled set';
+      label.appendChild(cb);
+      label.appendChild(nameSpan);
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'pill-btn btn-danger-outline';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', async () => {
+        imageSets = imageSets.filter((s) => s.id !== set.id);
+        selectedSetIds = selectedSetIds.filter((id) => id !== set.id);
+        await FBP.set(FBP.STORAGE.imageSets, imageSets);
+        renderImageSets();
+        renderImages();
+      });
+
+      row.appendChild(label);
+      row.appendChild(delBtn);
+      const meta = document.createElement('div');
+      meta.className = 'item-meta';
+      const vidCount = (set.items || []).filter(FBP.isVideoItem).length;
+      const imgCount = (set.items || []).length - vidCount;
+      meta.textContent = `${imgCount} image(s)${vidCount ? ` · ${vidCount} video(s)` : ''}`;
+      card.appendChild(row);
+      card.appendChild(meta);
+      els.imageSetsList.appendChild(card);
+    });
+  }
+
+  async function saveImageSet() {
+    if (!draftImages.length) {
+      showNotice('Attach photos or a video in Content first, then save as a set.', 'err');
+      return;
+    }
+    const name = els.imgsetName.value.trim() || `Set ${imageSets.length + 1}`;
+    const list = await FBP.get(FBP.STORAGE.imageSets, []);
+    const created = {
+      id: FBP.genId('iset'),
+      name,
+      items: draftImages.map((i) => ({ ...i })),
+      createdAt: Date.now(),
+    };
+    list.push(created);
+    await FBP.set(FBP.STORAGE.imageSets, list);
+    selectedSetIds.push(created.id);
+    els.imgsetName.value = '';
+    await renderImageSets();
+    renderImages();
+    showNotice(`Saved Image Set "${name}".`, 'ok');
+  }
+
+  /* ---------- text background styles (Aa) ---------- */
+  function buildBgStylePicker() {
+    els.bgPopover.innerHTML = '';
+    const styles = FBP.BG_STYLES || [];
+    for (const st of styles) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bg-swatch-btn' + (bgStyle === st.id ? ' is-active' : '');
+      const dot = document.createElement('span');
+      dot.className = 'bg-dot';
+      dot.style.background = st.swatch;
+      const lbl = document.createElement('span');
+      lbl.textContent = st.label;
+      btn.appendChild(dot);
+      btn.appendChild(lbl);
+      btn.addEventListener('click', () => {
+        if (st.id !== 'none' && (draftImages.length || selectedSetIds.length)) {
+          showNotice('Background styles only work on text-only posts (no media).');
+        } else if (st.id !== 'none' && els.postText.value.length > 130) {
+          showNotice('Facebook only applies background styles to short posts (under 130 characters).');
+        }
+        bgStyle = st.id;
+        renderBgStyleButton();
+        els.bgPopover.hidden = true;
+        els.btnBgStyle.setAttribute('aria-expanded', 'false');
+      });
+      els.bgPopover.appendChild(btn);
+    }
+  }
+
+  function renderBgStyleButton() {
+    const preset = (FBP.BG_STYLES || []).find((s) => s.id === bgStyle) || { id: 'none', swatch: '' };
+    els.btnBgStyle.classList.toggle('is-none', preset.id === 'none');
+    els.btnBgStyle.style.background = preset.id === 'none' ? '' : preset.swatch;
+    els.btnBgStyle.title = preset.id === 'none'
+      ? 'Background style (short text-only posts)'
+      : `Background: ${preset.label}`;
+    buildBgStylePicker();
+  }
+
+  /* ---------- multi & timed comments ---------- */
+  const DELAY_PRESETS = [
+    { value: '0', label: 'Immediately' },
+    { value: '15', label: '15 min later' },
+    { value: '60', label: '1 hour later' },
+    { value: '180', label: '3 hours later' },
+    { value: 'custom', label: 'Custom (min)' },
+  ];
+
+  function getCleanDraftComments() {
+    return FBP.normalizeComments(draftComments);
+  }
+
+  function renderDraftComments() {
+    els.commentsList.innerHTML = '';
+    draftComments.forEach((cmt, idx) => {
+      const card = document.createElement('div');
+      card.className = 'cmt-card';
+
+      const head = document.createElement('div');
+      head.className = 'cmt-head';
+      const title = document.createElement('span');
+      title.className = 'cmt-title';
+      title.textContent = `Comment ${idx + 1}`;
+      const controls = document.createElement('div');
+      controls.className = 'cmt-controls';
+
+      const sel = document.createElement('select');
+      sel.className = 'mini-select';
+      sel.setAttribute('aria-label', `Timing for comment ${idx + 1}`);
+      const isPreset = ['0', '15', '60', '180'].includes(String(cmt.delayMinutes));
+      DELAY_PRESETS.forEach((p) => {
+        const opt = document.createElement('option');
+        opt.value = p.value;
+        opt.textContent = p.label;
+        sel.appendChild(opt);
+      });
+      sel.value = isPreset ? String(cmt.delayMinutes) : 'custom';
+
+      const customNum = document.createElement('input');
+      customNum.type = 'number';
+      customNum.className = 'cmt-delay-num';
+      customNum.min = '1';
+      customNum.max = '1440';
+      customNum.value = String(cmt.delayMinutes > 0 ? cmt.delayMinutes : 30);
+      customNum.setAttribute('aria-label', `Custom delay in minutes for comment ${idx + 1}`);
+      customNum.hidden = isPreset;
+
+      sel.addEventListener('change', () => {
+        if (sel.value === 'custom') {
+          customNum.hidden = false;
+          cmt.delayMinutes = Math.max(1, Math.min(1440, Number(customNum.value) || 30));
+          customNum.focus();
+        } else {
+          customNum.hidden = true;
+          cmt.delayMinutes = Number(sel.value) || 0;
+        }
+      });
+      customNum.addEventListener('change', () => {
+        const m = Math.max(1, Math.min(1440, Number(customNum.value) || 30));
+        customNum.value = String(m);
+        cmt.delayMinutes = m;
+      });
+
+      controls.appendChild(sel);
+      controls.appendChild(customNum);
+
+      if (draftComments.length > 1) {
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'icon-btn icon-btn-sm';
+        rm.setAttribute('aria-label', `Remove comment ${idx + 1}`);
+        rm.textContent = '×';
+        rm.addEventListener('click', () => {
+          draftComments.splice(idx, 1);
+          renderDraftComments();
+        });
+        controls.appendChild(rm);
+      }
+
+      head.appendChild(title);
+      head.appendChild(controls);
+
+      const ta = document.createElement('textarea');
+      ta.className = 'compact-textarea';
+      ta.value = cmt.text || '';
+      ta.placeholder = 'Optional text (supports Spintax)';
+      ta.setAttribute('aria-label', `Comment ${idx + 1} text`);
+      ta.addEventListener('input', () => { cmt.text = ta.value; });
+
+      const foot = document.createElement('div');
+      foot.className = 'cmt-foot';
+
+      const imgBtn = document.createElement('button');
+      imgBtn.type = 'button';
+      imgBtn.className = 'pill-btn';
+      imgBtn.textContent = cmt.image ? 'Change photo' : '+ Photo';
+      imgBtn.addEventListener('click', () => {
+        pendingCommentImgIdx = idx;
+        els.commentImageInput.click();
+      });
+      foot.appendChild(imgBtn);
+
+      if (cmt.image) {
+        const preview = document.createElement('div');
+        preview.className = 'cmt-img-preview';
+        const im = document.createElement('img');
+        im.src = cmt.image.dataUrl;
+        im.alt = cmt.image.name || 'Comment photo';
+        const rmImg = document.createElement('button');
+        rmImg.type = 'button';
+        rmImg.className = 'pill-btn btn-danger-outline';
+        rmImg.textContent = '×';
+        rmImg.setAttribute('aria-label', `Remove photo from comment ${idx + 1}`);
+        rmImg.addEventListener('click', () => {
+          cmt.image = null;
+          renderDraftComments();
+        });
+        preview.appendChild(im);
+        preview.appendChild(rmImg);
+        foot.appendChild(preview);
+      }
+
+      card.appendChild(head);
+      card.appendChild(ta);
+      card.appendChild(foot);
+      els.commentsList.appendChild(card);
+    });
+
+    els.btnAddComment.hidden = draftComments.length >= 3;
+    els.btnAddComment.textContent = `+ Add comment (${draftComments.length}/3)`;
+    const filledCount = getCleanDraftComments().length;
+    els.commentToggleLabel.textContent = filledCount
+      ? `First comments (${filledCount})`
+      : 'Add first comment';
+  }
+
+  async function renderWaitingCommentsStatus() {
+    const queue = await FBP.get(FBP.STORAGE.commentQueue, []);
+    const waiting = queue
+      .filter((c) => c && (c.status === 'waiting' || c.status === 'running'))
+      .sort((a, b) => (a.dueAt || 0) - (b.dueAt || 0));
+
+    if (!waiting.length) {
+      els.commentWaitingMeta.hidden = true;
+      els.commentsWaitingBar.hidden = true;
+      els.queueCommentsSection.hidden = true;
+      return;
+    }
+
+    const nextDue = waiting[0].dueAt;
+    const nextLabel = nextDue ? FBP.formatNextRunLabel(nextDue) : 'soon';
+    els.commentWaitingMeta.hidden = false;
+    els.commentWaitingMeta.textContent = `${waiting.length} waiting · ${nextLabel}`;
+    els.commentsWaitingBar.hidden = false;
+    els.commentsWaitingText.textContent = `${waiting.length} waiting · next ${nextLabel}`;
+
+    els.queueCommentsSection.hidden = false;
+    els.queueCommentsList.innerHTML = '';
+    waiting.forEach((c) => {
+      const card = document.createElement('div');
+      card.className = 'item-card';
+      const top = document.createElement('div');
+      top.className = 'item-top';
+      const title = document.createElement('div');
+      title.className = 'item-title';
+      title.textContent = `Comment #${c.slot || 1} → ${FBP.groupLabel(c.groupUrl)}`;
+      const badge = document.createElement('span');
+      badge.className = `status-badge status-${c.status === 'running' ? 'running' : 'scheduled'}`;
+      badge.textContent = c.status === 'running' ? 'Posting' : 'Waiting';
+      top.appendChild(title);
+      top.appendChild(badge);
+      const meta = document.createElement('div');
+      meta.className = 'item-meta';
+      const preview = (c.text || '').slice(0, 50);
+      meta.textContent = `${FBP.formatNextRunLabel(c.dueAt)}${preview ? ` • ${preview}` : ''}${c.image ? ' • photo' : ''}${c.note ? ` • ${c.note}` : ''}`;
+      card.appendChild(top);
+      card.appendChild(meta);
+      if (c.status === 'waiting') {
+        const actions = document.createElement('div');
+        actions.className = 'item-actions';
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'pill-btn btn-danger-outline';
+        cancelBtn.textContent = 'Cancel';
+        cancelBtn.addEventListener('click', async () => {
+          try {
+            await chrome.runtime.sendMessage({ type: 'CANCEL_COMMENT', id: c.id });
+          } catch {}
+          renderWaitingCommentsStatus();
+        });
+        actions.appendChild(cancelBtn);
+        card.appendChild(actions);
+      }
+      els.queueCommentsList.appendChild(card);
+    });
+  }
+
+  async function handleCommentImageSelection(file) {
+    if (!file || pendingCommentImgIdx < 0 || !draftComments[pendingCommentImgIdx]) {
+      els.commentImageInput.value = '';
+      return;
+    }
+    if (!file.type.startsWith('image/')) {
+      showNotice('Selected file is not an image.', 'err');
+      els.commentImageInput.value = '';
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      showNotice('Comment image must be 8 MB or smaller.', 'err');
+      els.commentImageInput.value = '';
+      return;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      draftComments[pendingCommentImgIdx].image = {
+        id: FBP.genId('cimg'),
+        name: file.name,
+        type: file.type,
+        dataUrl,
+      };
+      renderDraftComments();
+    } catch {
+      showNotice('Could not read comment image.', 'err');
+    } finally {
+      pendingCommentImgIdx = -1;
+      els.commentImageInput.value = '';
+    }
   }
 
   /* ---------- templates ---------- */
@@ -515,9 +916,15 @@
         els.postText.value = versions[0];
         draftImages = Array.isArray(tpl.images) ? tpl.images.map((i) => ({ ...i })) : [];
         imageMode = tpl.imageMode === 'random' ? 'random' : 'all';
+        bgStyle = tpl.bgStyle || 'none';
         renderImages();
-        if (tpl.comment) {
-          els.firstComment.value = tpl.comment;
+        renderBgStyleButton();
+        const loadedComments = FBP.normalizeComments(
+          Array.isArray(tpl.comments) && tpl.comments.length ? tpl.comments : tpl.comment
+        );
+        if (loadedComments.length) {
+          draftComments = loadedComments;
+          renderDraftComments();
           els.commentBody.hidden = false;
           els.btnToggleComment.setAttribute('aria-expanded', 'true');
           els.commentPlus.textContent = '−';
@@ -560,7 +967,9 @@
       versions: cleanVersions,
       images: draftImages.map((i) => ({ ...i })),
       imageMode,
-      comment: els.firstComment.value.trim(),
+      bgStyle,
+      comments: getCleanDraftComments(),
+      comment: getCleanDraftComments().find((c) => c.delayMinutes === 0)?.text || '',
       createdAt: Date.now(),
     });
     await FBP.set(FBP.STORAGE.templates, list);
@@ -697,27 +1106,35 @@
   function buildJobPayload() {
     syncActiveVersionFromInput();
     const cleanVersions = versions.map((v) => v.trim()).filter(Boolean);
-    if (!cleanVersions.length && !draftImages.length) {
-      showNotice('Write post text or attach an image before publishing or scheduling.', 'err');
+    if (!cleanVersions.length && !draftImages.length && !selectedSetIds.length) {
+      showNotice('Write post text, attach media, or select an Image Set before publishing or scheduling.', 'err');
       return null;
     }
     if (!activeGroups.length) {
       showNotice('Add at least one Facebook group first.', 'err');
       return null;
     }
+    const cleanComments = getCleanDraftComments();
+    const activeSets = imageSets.filter((s) => selectedSetIds.includes(s.id));
     return {
       id: FBP.genId('post'),
       versions: cleanVersions,
       text: cleanVersions[0] || '',
       images: draftImages.map((i) => ({ ...i })),
+      imageSets: activeSets,
       imageMode,
-      comment: els.firstComment.value.trim(),
+      imageSpintax: settingsCache.imageSpintax !== false,
+      imageSpintaxMirror: Boolean(settingsCache.imageSpintaxMirror),
+      bgStyle,
+      comments: cleanComments,
+      comment: cleanComments.find((c) => c.delayMinutes === 0)?.text || '',
       groups: [...activeGroups],
       protection,
       customMinSec: Number(settingsCache.customMinSec) || 30,
       customMaxSec: Number(settingsCache.customMaxSec) || 120,
       jitterSec: Number(settingsCache.jitterSec) || 0,
       shuffleGroups: Boolean(settingsCache.shuffleGroups),
+      backgroundWindow: settingsCache.backgroundWindow !== false,
       batchPauseEvery: Number(settingsCache.batchPauseEvery) || 0,
       batchPauseMin: Number(settingsCache.batchPauseMin) || 2,
       createdAt: Date.now(),
@@ -773,12 +1190,13 @@
     return Number.isNaN(ts) ? 0 : ts;
   }
 
-  function updateSchedulePreview() {
+  async function updateSchedulePreview() {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local';
     els.schedTz.textContent = `All times are in your local timezone: ${tz}`;
     const baseMs = getSelectedScheduleMs();
     if (!baseMs) {
       els.schedNextRun.textContent = 'Next run: choose date and time';
+      els.schedOverlapWarning.hidden = true;
       return;
     }
     let displayMs = baseMs;
@@ -787,6 +1205,18 @@
     }
     const suffix = els.schedNatural.checked ? ' (+0-15m natural delay)' : '';
     els.schedNextRun.textContent = `Next run: ${FBP.formatNextRunLabel(displayMs)}${suffix}`;
+
+    const [posts, commentQueue] = await Promise.all([
+      FBP.get(FBP.STORAGE.posts, []),
+      FBP.get(FBP.STORAGE.commentQueue, []),
+    ]);
+    const overlaps = FBP.findScheduleOverlaps(displayMs, posts, commentQueue, 30);
+    if (overlaps.length) {
+      els.schedOverlapWarning.textContent = `Schedule warning: ${overlaps[0]}${overlaps.length > 1 ? ` (+${overlaps.length - 1} more)` : ''}.`;
+      els.schedOverlapWarning.hidden = false;
+    } else {
+      els.schedOverlapWarning.hidden = true;
+    }
   }
 
   function setSchedRepeatUI(val) {
@@ -855,7 +1285,9 @@
   /* ---------- queue ---------- */
   async function renderQueue() {
     const posts = await FBP.get(FBP.STORAGE.posts, []);
-    const activeCount = posts.filter((p) => p.status === 'scheduled' || p.status === 'running').length;
+    const commentQueue = await FBP.get(FBP.STORAGE.commentQueue, []);
+    const activeComments = commentQueue.filter((c) => c && (c.status === 'waiting' || c.status === 'running')).length;
+    const activeCount = posts.filter((p) => p.status === 'scheduled' || p.status === 'running').length + activeComments;
     els.queueCount.textContent = String(activeCount);
     els.queueCount.hidden = activeCount === 0;
 
@@ -938,6 +1370,7 @@
       card.appendChild(actions);
       els.queueList.appendChild(card);
     });
+    await renderWaitingCommentsStatus();
   }
 
   /* ---------- active run & daily count ---------- */
@@ -1214,7 +1647,27 @@
     });
     els.btnClearImages.addEventListener('click', () => {
       draftImages = [];
+      selectedSetIds = [];
       renderImages();
+    });
+    els.chkImageSpintax.addEventListener('change', async () => {
+      await saveSettingsPatch({ imageSpintax: els.chkImageSpintax.checked });
+    });
+    els.chkImageMirror.addEventListener('change', async () => {
+      await saveSettingsPatch({ imageSpintaxMirror: els.chkImageMirror.checked });
+    });
+    const openImageSetsModal = async () => {
+      await renderImageSets();
+      openModal('modal-image-sets');
+    };
+    $('btn-open-image-sets').addEventListener('click', openImageSetsModal);
+    $('btn-footer-sets').addEventListener('click', openImageSetsModal);
+    $('btn-save-image-set').addEventListener('click', saveImageSet);
+
+    els.btnBgStyle.addEventListener('click', () => {
+      const nextHidden = !els.bgPopover.hidden;
+      els.bgPopover.hidden = nextHidden;
+      els.btnBgStyle.setAttribute('aria-expanded', String(!nextHidden));
     });
 
     els.btnEmoji.addEventListener('click', () => {
@@ -1227,6 +1680,10 @@
         els.emojiPopover.hidden = true;
         els.btnEmoji.setAttribute('aria-expanded', 'false');
       }
+      if (!els.bgPopover.hidden && !e.target.closest('.bg-anchor')) {
+        els.bgPopover.hidden = true;
+        els.btnBgStyle.setAttribute('aria-expanded', 'false');
+      }
     });
 
     els.btnToggleComment.addEventListener('click', () => {
@@ -1234,8 +1691,25 @@
       els.commentBody.hidden = !expand;
       els.btnToggleComment.setAttribute('aria-expanded', String(expand));
       els.commentPlus.textContent = expand ? '−' : '+';
-      if (expand) els.firstComment.focus();
+      if (expand) renderDraftComments();
     });
+
+    els.btnAddComment.addEventListener('click', () => {
+      if (draftComments.length >= 3) return;
+      draftComments.push({ id: FBP.genId('cmt'), text: '', image: null, delayMinutes: 60 });
+      renderDraftComments();
+    });
+    els.commentImageInput.addEventListener('change', (e) => handleCommentImageSelection(e.target.files?.[0]));
+
+    const cancelAllWaitingComments = async () => {
+      try {
+        await chrome.runtime.sendMessage({ type: 'CANCEL_WAITING_COMMENTS' });
+      } catch {}
+      renderWaitingCommentsStatus();
+      showNotice('Cancelled waiting comments.');
+    };
+    $('btn-cancel-waiting-comments').addEventListener('click', cancelAllWaitingComments);
+    $('btn-queue-cancel-comments').addEventListener('click', cancelAllWaitingComments);
 
     els.btnToggleProtection.addEventListener('click', () => {
       const expand = els.protectionBody.hidden;
@@ -1263,6 +1737,9 @@
     els.customJitterSec.addEventListener('change', syncCustomDelays);
     els.shuffleGroups.addEventListener('change', async () => {
       await saveSettingsPatch({ shuffleGroups: els.shuffleGroups.checked });
+    });
+    els.backgroundWindow.addEventListener('change', async () => {
+      await saveSettingsPatch({ backgroundWindow: els.backgroundWindow.checked });
     });
 
     document.querySelectorAll('.seg-btn[data-repeat]').forEach((btn) => {
@@ -1330,6 +1807,9 @@
         if (!els.emojiPopover.hidden) {
           els.emojiPopover.hidden = true;
           els.btnEmoji.setAttribute('aria-expanded', 'false');
+        } else if (!els.bgPopover.hidden) {
+          els.bgPopover.hidden = true;
+          els.btnBgStyle.setAttribute('aria-expanded', 'false');
         } else if (openModalId) {
           closeModal(openModalId);
         }
@@ -1339,7 +1819,7 @@
     chrome.storage.onChanged.addListener(async (changes, areaName) => {
       if (areaName !== 'local') return;
       if (changes[FBP.STORAGE.pending]) renderActiveRun();
-      if (changes[FBP.STORAGE.posts]) renderQueue();
+      if (changes[FBP.STORAGE.posts] || changes[FBP.STORAGE.commentQueue]) renderQueue();
       if (changes[FBP.STORAGE.settings]) {
         settingsCache = { ...FBP.DEFAULT_SETTINGS, ...(changes[FBP.STORAGE.settings].newValue || {}) };
         protection = FBP.PROTECTION[settingsCache.protection] ? settingsCache.protection : protection;
@@ -1359,11 +1839,14 @@
     settingsCache = { ...FBP.DEFAULT_SETTINGS, ...(await FBP.get(FBP.STORAGE.settings, {})) };
     protection = FBP.PROTECTION[settingsCache.protection] ? settingsCache.protection : 'balanced';
     groupLists = await FBP.get(FBP.STORAGE.lists, []);
+    imageSets = await FBP.get(FBP.STORAGE.imageSets, []);
     activeListId = await FBP.get(FBP.STORAGE.activeListId, '');
     activeGroups = await FBP.get(FBP.STORAGE.groups, []);
 
     renderProtection();
     renderGroupsSummary();
+    renderDraftComments();
+    renderBgStyleButton();
     await renderDailyMeta();
     await renderQueue();
     await renderActiveRun();

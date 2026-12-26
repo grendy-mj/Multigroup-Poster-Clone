@@ -139,12 +139,24 @@
         <span>Shuffle group order before each run</span>
       </label>
       <label class="check-row">
+        <input type="checkbox" id="background-window">
+        <span>Run in background window (keeps active tab untouched)</span>
+      </label>
+      <label class="check-row">
         <input type="checkbox" id="natural-start">
         <span>Enable Natural start time by default (0-15 min forward jitter)</span>
       </label>
       <label class="check-row">
         <input type="checkbox" id="retry-once">
         <span>Retry a group once (randomized 8-20s pause) on transient failure</span>
+      </label>
+      <label class="check-row">
+        <input type="checkbox" id="image-spintax">
+        <span>Enable Image Spintax (subtle crop, tone shift, minimal noise, fresh metadata)</span>
+      </label>
+      <label class="check-row">
+        <input type="checkbox" id="image-spintax-mirror">
+        <span>Allow horizontal mirror during Image Spintax (keep off for photos with text/logos)</span>
       </label>
       <div class="hint">Extra-safe pacing slows down automatically (+25% at 15+ posts/day, +50% at 25+ posts/day).</div>
       <div class="actions">

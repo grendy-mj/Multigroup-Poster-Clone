@@ -12,8 +12,11 @@
   const batchEveryEl = $('batch-pause-every');
   const batchMinEl = $('batch-pause-min');
   const shuffleEl = $('shuffle-groups');
+  const bgWindowEl = $('background-window');
   const naturalStartEl = $('natural-start');
   const retryOnceEl = $('retry-once');
+  const imageSpintaxEl = $('image-spintax');
+  const imageSpintaxMirrorEl = $('image-spintax-mirror');
   const settingsStatus = $('settings-status');
 
   const groupsEl = $('groups');
@@ -62,8 +65,11 @@
     batchEveryEl.value = String(settings.batchPauseEvery ?? 5);
     batchMinEl.value = String(settings.batchPauseMin ?? 2);
     shuffleEl.checked = Boolean(settings.shuffleGroups);
+    bgWindowEl.checked = settings.backgroundWindow !== false;
     naturalStartEl.checked = settings.naturalStartTime !== false;
     retryOnceEl.checked = settings.retryOnce !== false;
+    imageSpintaxEl.checked = settings.imageSpintax !== false;
+    imageSpintaxMirrorEl.checked = Boolean(settings.imageSpintaxMirror);
 
     const groups = await FBP.get(FBP.STORAGE.groups, []);
     groupsEl.value = groups.join('\n');
@@ -85,8 +91,11 @@
       batchPauseEvery: Math.max(0, Math.min(50, Number(batchEveryEl.value) || 0)),
       batchPauseMin: Math.max(1, Math.min(15, Number(batchMinEl.value) || 2)),
       shuffleGroups: shuffleEl.checked,
+      backgroundWindow: bgWindowEl.checked,
       naturalStartTime: naturalStartEl.checked,
       retryOnce: retryOnceEl.checked,
+      imageSpintax: imageSpintaxEl.checked,
+      imageSpintaxMirror: imageSpintaxMirrorEl.checked,
     };
     customMinEl.value = String(minSec);
     customMaxEl.value = String(maxSec);

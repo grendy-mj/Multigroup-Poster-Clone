@@ -5,6 +5,7 @@ importScripts('shared.js');
 
 const ALARM_PREFIX = 'fbp-post-';
 const WAKE_PREFIX = 'fbp-wake-';
+const CMT_PREFIX = 'fbp-cmt-';
 const KEEP_AWAKE_WINDOW_MS = 60 * 60 * 1000; // 1 hour before scheduled run
 
 // Open the side panel when clicking the extension toolbar icon.
@@ -19,8 +20,10 @@ chrome.runtime.onInstalled.addListener(async () => {
     FBP.STORAGE.lists,
     FBP.STORAGE.posts,
     FBP.STORAGE.history,
+    FBP.STORAGE.commentQueue,
     FBP.STORAGE.templates,
     FBP.STORAGE.wordSets,
+    FBP.STORAGE.imageSets,
   ];
   const raw = await chrome.storage.local.get(arrayKeys);
   const fixes = {};
@@ -52,17 +55,35 @@ chrome.commands.onCommand.addListener(async (command) => {
   }
 });
 
+async function updateCommentBadge() {
+  if (!chrome.action?.setBadgeText) return;
+  const queue = await FBP.get(FBP.STORAGE.commentQueue, []);
+  const waiting = queue.filter((c) => c && (c.status === 'waiting' || c.status === 'running')).length;
+  try {
+    await chrome.action.setBadgeText({ text: waiting > 0 ? String(waiting) : '' });
+    if (waiting > 0) {
+      await chrome.action.setBadgeBackgroundColor({ color: '#4f46e5' });
+    }
+  } catch (err) {
+    console.warn('FB Poster: badge error:', err);
+  }
+}
+
 async function updateKeepAwakeState() {
   if (!chrome.power?.requestKeepAwake) return;
   const pending = await FBP.get(FBP.STORAGE.pending, null);
   const posts = await FBP.get(FBP.STORAGE.posts, []);
+  const queue = await FBP.get(FBP.STORAGE.commentQueue, []);
   const now = Date.now();
   const runActive = pending && pending.status === 'running';
-  const upcomingSoon = posts.some(
+  const upcomingPost = posts.some(
     (p) => p && p.status === 'scheduled' && p.runAt - now <= KEEP_AWAKE_WINDOW_MS && p.runAt - now > -5 * 60 * 1000
   );
+  const upcomingComment = queue.some(
+    (c) => c && c.status === 'waiting' && c.dueAt - now <= KEEP_AWAKE_WINDOW_MS && c.dueAt - now > -5 * 60 * 1000
+  );
   try {
-    if (runActive || upcomingSoon) {
+    if (runActive || upcomingPost || upcomingComment) {
       chrome.power.requestKeepAwake('system');
     } else {
       chrome.power.releaseKeepAwake();
@@ -74,6 +95,7 @@ async function updateKeepAwakeState() {
 
 async function syncAlarms() {
   const posts = await FBP.get(FBP.STORAGE.posts, []);
+  const queue = await FBP.get(FBP.STORAGE.commentQueue, []);
   const alarms = await chrome.alarms.getAll();
   const desiredNames = new Set();
   let mutated = false;
@@ -108,9 +130,22 @@ async function syncAlarms() {
     }
   }
 
+  for (const item of queue) {
+    if (!item || !item.id || item.status !== 'waiting') continue;
+    const name = CMT_PREFIX + item.id;
+    desiredNames.add(name);
+    const targetWhen = Math.max(Date.now() + 5000, Number(item.dueAt) || Date.now() + 60000);
+    const existing = alarms.find((a) => a.name === name);
+    if (!existing || Math.abs(existing.scheduledTime - targetWhen) > 15000) {
+      await chrome.alarms.create(name, { when: targetWhen });
+    }
+  }
+
   for (const alarm of alarms) {
     if (
-      (alarm.name.startsWith(ALARM_PREFIX) || alarm.name.startsWith(WAKE_PREFIX)) &&
+      (alarm.name.startsWith(ALARM_PREFIX) ||
+        alarm.name.startsWith(WAKE_PREFIX) ||
+        alarm.name.startsWith(CMT_PREFIX)) &&
       !desiredNames.has(alarm.name)
     ) {
       await chrome.alarms.clear(alarm.name);
@@ -120,13 +155,14 @@ async function syncAlarms() {
   if (mutated) {
     await FBP.set(FBP.STORAGE.posts, posts);
   }
+  await updateCommentBadge();
   await updateKeepAwakeState();
 }
 
-// Re-sync alarms and keep-awake whenever posts or active run change.
+// Re-sync alarms, badge, and keep-awake whenever posts, comment queue, or active run change.
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local') return;
-  if (changes[FBP.STORAGE.posts]) {
+  if (changes[FBP.STORAGE.posts] || changes[FBP.STORAGE.commentQueue]) {
     syncAlarms().catch((err) => console.warn('FB Poster: syncAlarms error:', err));
   } else if (changes[FBP.STORAGE.pending]) {
     updateKeepAwakeState().catch(() => {});
@@ -159,6 +195,91 @@ async function ensureContentScript(tabId) {
   return Boolean(pingAfter?.ok);
 }
 
+async function openBackgroundRunnerWindow(url) {
+  for (const opts of [
+    { url, type: 'normal', focused: false, state: 'minimized' },
+    { url, type: 'normal', focused: false },
+  ]) {
+    try {
+      const win = await chrome.windows.create(opts);
+      const tab = win?.tabs?.[0];
+      if (tab && typeof tab.id === 'number') {
+        return { windowId: win.id, tabId: tab.id };
+      }
+    } catch {}
+  }
+  const tab = await chrome.tabs.create({ url, active: false });
+  return { windowId: tab.windowId, tabId: tab.id, ownsWindow: false };
+}
+
+async function injectKeepAliveForTab(tabId) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: () => {
+        if (window.__fbpRunnerKeepAlive) return;
+        window.__fbpRunnerKeepAlive = true;
+        try {
+          Object.defineProperty(Document.prototype, 'visibilityState', {
+            configurable: true,
+            get: () => 'visible',
+          });
+          Object.defineProperty(Document.prototype, 'hidden', {
+            configurable: true,
+            get: () => false,
+          });
+          Document.prototype.hasFocus = () => true;
+        } catch {}
+        try {
+          const stop = (e) => {
+            e.stopImmediatePropagation();
+          };
+          document.addEventListener('visibilitychange', stop, true);
+          window.addEventListener('blur', stop, true);
+        } catch {}
+      },
+    });
+  } catch {
+    // Tab may still be transitioning or not a Facebook page yet.
+  }
+}
+
+function scheduleCloseWindow(windowId, delayMs = 2000) {
+  if (typeof windowId !== 'number') return;
+  setTimeout(() => {
+    chrome.windows.remove(windowId).catch(() => {});
+  }, delayMs);
+}
+
+// Keep runner-owned background tabs active across navigations without touching user tabs.
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+  if (changeInfo.status !== 'loading' && changeInfo.status !== 'complete') return;
+  const pending = await FBP.get(FBP.STORAGE.pending, null);
+  if (pending && pending.status === 'running' && pending.ownsWindow && pending.tabId === tabId) {
+    injectKeepAliveForTab(tabId);
+    return;
+  }
+  const activeComment = await FBP.get(FBP.STORAGE.activeComment, null);
+  if (activeComment && activeComment.status === 'running' && activeComment.ownsWindow && activeComment.tabId === tabId) {
+    injectKeepAliveForTab(tabId);
+  }
+});
+
+// If user manually closes the runner window, mark the active run stopped cleanly.
+chrome.windows.onRemoved.addListener(async (closedWindowId) => {
+  const pending = await FBP.get(FBP.STORAGE.pending, null);
+  if (pending && pending.status === 'running' && pending.ownsWindow && pending.windowId === closedWindowId) {
+    pending.status = 'stopped';
+    pending.message = 'Background window closed';
+    pending.nextPostAt = null;
+    pending.images = [];
+    pending.imageSets = [];
+    pending.updatedAt = Date.now();
+    await FBP.set(FBP.STORAGE.pending, pending);
+  }
+});
+
 async function startRunFromJob(job, preferredTabId) {
   const groups = (Array.isArray(job.groups) ? job.groups : [])
     .map((g) => FBP.normalizeGroupUrl(g))
@@ -173,8 +294,17 @@ async function startRunFromJob(job, preferredTabId) {
   const images = (Array.isArray(job.images) ? job.images : [])
     .filter((img) => img && typeof img.dataUrl === 'string' && img.dataUrl.startsWith('data:'));
 
-  if (!groups.length || (!versions.length && !images.length)) {
-    return { ok: false, error: 'Add post text or an image, plus at least one valid Facebook group URL.' };
+  const selectedImageSets = (Array.isArray(job.imageSets) ? job.imageSets : [])
+    .map((set) => ({
+      id: set.id || '',
+      name: set.name || '',
+      items: (Array.isArray(set.items) ? set.items : [])
+        .filter((it) => it && typeof it.dataUrl === 'string' && it.dataUrl.startsWith('data:')),
+    }))
+    .filter((set) => set.items.length > 0);
+
+  if (!groups.length || (!versions.length && !images.length && !selectedImageSets.length)) {
+    return { ok: false, error: 'Add post text, media, or an Image Set, plus at least one valid Facebook group URL.' };
   }
 
   const settings = {
@@ -187,20 +317,36 @@ async function startRunFromJob(job, preferredTabId) {
     : Boolean(settings.shuffleGroups);
   const orderedGroups = shouldShuffle ? FBP.shuffle(groups) : groups;
 
+  const useBgWindow = !preferredTabId && (
+    job.backgroundWindow !== undefined
+      ? Boolean(job.backgroundWindow)
+      : settings.backgroundWindow !== false
+  );
+
   let targetTabId = preferredTabId || null;
+  let runnerWindowId = null;
+  let ownsWindow = false;
   let createdNewTab = false;
   let targetOrigin = null;
 
   if (!targetTabId) {
-    const fbTabs = await chrome.tabs.query({ url: FBP.FB_URL_PATTERNS });
-    const activeFb = fbTabs.find((t) => t.active) || fbTabs[0];
-    if (activeFb) {
-      targetTabId = activeFb.id;
-      try { targetOrigin = new URL(activeFb.url).origin; } catch {}
-    } else {
-      const created = await chrome.tabs.create({ url: orderedGroups[0], active: true });
-      targetTabId = created.id;
+    if (useBgWindow) {
+      const opened = await openBackgroundRunnerWindow(orderedGroups[0]);
+      targetTabId = opened.tabId;
+      runnerWindowId = opened.windowId ?? null;
+      ownsWindow = opened.ownsWindow !== false && typeof runnerWindowId === 'number';
       createdNewTab = true;
+    } else {
+      const fbTabs = await chrome.tabs.query({ url: FBP.FB_URL_PATTERNS });
+      const activeFb = fbTabs.find((t) => t.active) || fbTabs[0];
+      if (activeFb) {
+        targetTabId = activeFb.id;
+        try { targetOrigin = new URL(activeFb.url).origin; } catch {}
+      } else {
+        const created = await chrome.tabs.create({ url: orderedGroups[0], active: true });
+        targetTabId = created.id;
+        createdNewTab = true;
+      }
     }
   } else {
     const existingTab = await chrome.tabs.get(targetTabId).catch(() => null);
@@ -211,14 +357,26 @@ async function startRunFromJob(job, preferredTabId) {
 
   const firstTargetUrl = FBP.groupUrlForOrigin(orderedGroups[0], targetOrigin) || orderedGroups[0];
 
+  const comments = FBP.normalizeComments(
+    Array.isArray(job.comments) && job.comments.length ? job.comments : job.comment
+  );
+
   const run = {
     runId: job.id || FBP.genId('run'),
     tabId: targetTabId,
+    windowId: runnerWindowId,
+    ownsWindow,
     origin: targetOrigin,
     versions,
     images,
+    imageSets: selectedImageSets,
     imageMode: job.imageMode === 'random' ? 'random' : 'all',
-    comment: String(job.comment || '').trim(),
+    imageSpintax: job.imageSpintax !== undefined ? Boolean(job.imageSpintax) : settings.imageSpintax !== false,
+    imageSpintaxMirror: job.imageSpintaxMirror !== undefined ? Boolean(job.imageSpintaxMirror) : Boolean(settings.imageSpintaxMirror),
+    bgStyle: job.bgStyle || 'none',
+    lastSetIndex: -1,
+    comment: comments.find((c) => c.delayMinutes === 0)?.text || '',
+    comments,
     groups: orderedGroups,
     groupStates: orderedGroups.map((url) => ({ group: url, status: 'waiting', note: '' })),
     protection: FBP.PROTECTION[job.protection] ? job.protection : settings.protection,
@@ -273,23 +431,119 @@ async function startRunFromJob(job, preferredTabId) {
   return { ok: true, runId: run.runId, tabId: targetTabId };
 }
 
+async function cancelWaitingComments(onlyRunId) {
+  const queue = await FBP.get(FBP.STORAGE.commentQueue, []);
+  let count = 0;
+  for (const item of queue) {
+    if (item && item.status === 'waiting') {
+      if (!onlyRunId || item.runId === onlyRunId) {
+        item.status = 'cancelled';
+        item.note = 'Cancelled by user';
+        count++;
+      }
+    }
+  }
+  await FBP.set(FBP.STORAGE.commentQueue, queue);
+  await syncAlarms();
+  return { ok: true, count };
+}
+
 async function stopActiveRun() {
   const pending = await FBP.get(FBP.STORAGE.pending, null);
-  if (!pending || pending.status !== 'running') return { ok: true };
-  pending.status = 'stopped';
-  pending.message = 'Stopped by user';
-  pending.nextPostAt = null;
-  pending.updatedAt = Date.now();
-  await FBP.set(FBP.STORAGE.pending, pending);
-  if (pending.tabId) {
-    await sendToTab(pending.tabId, { type: 'RUN_STOP' });
+  if (pending && pending.status === 'running') {
+    pending.status = 'stopped';
+    pending.message = 'Stopped by user';
+    pending.nextPostAt = null;
+    pending.updatedAt = Date.now();
+    await FBP.set(FBP.STORAGE.pending, pending);
+    if (pending.tabId) {
+      await sendToTab(pending.tabId, { type: 'RUN_STOP' });
+    }
+    if (pending.ownsWindow && pending.windowId) {
+      scheduleCloseWindow(pending.windowId, 1200);
+    }
   }
+  // Stop also cancels remaining queued comments.
+  await cancelWaitingComments();
   return { ok: true };
+}
+
+async function dispatchQueuedComment(itemId) {
+  const queue = await FBP.get(FBP.STORAGE.commentQueue, []);
+  const item = queue.find((c) => c && c.id === itemId);
+  if (!item || item.status !== 'waiting') return;
+
+  // Posts come first: defer due comments while a campaign is actively posting or another comment is running.
+  const pending = await FBP.get(FBP.STORAGE.pending, null);
+  const activeComment = await FBP.get(FBP.STORAGE.activeComment, null);
+  if ((pending && pending.status === 'running') || (activeComment && activeComment.status === 'running')) {
+    item.note = 'Deferred while campaign is posting';
+    item.dueAt = Date.now() + 2 * 60 * 1000;
+    await FBP.set(FBP.STORAGE.commentQueue, queue);
+    await chrome.alarms.create(CMT_PREFIX + item.id, { delayInMinutes: 2 });
+    return;
+  }
+
+  const settings = { ...FBP.DEFAULT_SETTINGS, ...(await FBP.get(FBP.STORAGE.settings, {})) };
+  const useBgWindow = settings.backgroundWindow !== false;
+
+  let targetTabId = null;
+  let runnerWindowId = null;
+  let ownsWindow = false;
+  let createdNew = false;
+
+  if (useBgWindow) {
+    const opened = await openBackgroundRunnerWindow(item.postUrl);
+    targetTabId = opened.tabId;
+    runnerWindowId = opened.windowId ?? null;
+    ownsWindow = opened.ownsWindow !== false && typeof runnerWindowId === 'number';
+    createdNew = true;
+  } else {
+    const fbTabs = await chrome.tabs.query({ url: FBP.FB_URL_PATTERNS });
+    if (fbTabs.length) {
+      targetTabId = fbTabs[0].id;
+    } else {
+      const created = await chrome.tabs.create({ url: item.postUrl, active: true });
+      targetTabId = created.id;
+      createdNew = true;
+    }
+  }
+
+  item.status = 'running';
+  item.note = 'Opening post...';
+  await FBP.set(FBP.STORAGE.commentQueue, queue);
+  await FBP.set(FBP.STORAGE.activeComment, {
+    ...item,
+    tabId: targetTabId,
+    windowId: runnerWindowId,
+    ownsWindow,
+    status: 'running',
+    startedAt: Date.now(),
+  });
+
+  if (createdNew) return;
+
+  const tab = await chrome.tabs.get(targetTabId).catch(() => null);
+  if (tab?.url && FBP.normalizePostPermalink(tab.url) === FBP.normalizePostPermalink(item.postUrl)) {
+    const ready = await ensureContentScript(targetTabId);
+    if (ready) {
+      await sendToTab(targetTabId, { type: 'RUN_COMMENT' });
+    } else {
+      await chrome.tabs.reload(targetTabId);
+    }
+  } else {
+    await chrome.tabs.update(targetTabId, { url: item.postUrl, active: true });
+  }
 }
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name.startsWith(WAKE_PREFIX)) {
     await updateKeepAwakeState();
+    return;
+  }
+  if (alarm.name.startsWith(CMT_PREFIX)) {
+    const id = alarm.name.slice(CMT_PREFIX.length);
+    await dispatchQueuedComment(id);
     return;
   }
   if (!alarm.name.startsWith(ALARM_PREFIX)) return;
@@ -386,12 +640,95 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'CONTENT_READY' && sender.tab) {
     (async () => {
       const pending = await FBP.get(FBP.STORAGE.pending, null);
+      const activeComment = await FBP.get(FBP.STORAGE.activeComment, null);
       const shouldResume = Boolean(
         pending &&
         pending.status === 'running' &&
         (pending.tabId === sender.tab.id || !pending.tabId)
       );
-      sendResponse({ ok: true, shouldResume, runId: pending?.runId || null });
+      const shouldRunComment = Boolean(
+        !shouldResume &&
+        activeComment &&
+        activeComment.status === 'running' &&
+        (activeComment.tabId === sender.tab.id || !activeComment.tabId)
+      );
+      sendResponse({
+        ok: true,
+        shouldResume,
+        shouldRunComment,
+        runId: pending?.runId || null,
+      });
+    })();
+    return true;
+  }
+
+  if (msg.type === 'QUEUE_COMMENTS') {
+    (async () => {
+      const incoming = Array.isArray(msg.items) ? msg.items : [];
+      if (incoming.length) {
+        const queue = await FBP.get(FBP.STORAGE.commentQueue, []);
+        for (const item of incoming) {
+          queue.push({
+            id: FBP.genId('cq'),
+            runId: item.runId || '',
+            postUrl: item.postUrl,
+            groupUrl: item.groupUrl,
+            text: String(item.text || '').trim(),
+            image: item.image || null,
+            dueAt: Number(item.dueAt) || Date.now() + 60000,
+            delayMinutes: Number(item.delayMinutes) || 15,
+            slot: Number(item.slot) || 1,
+            status: 'waiting',
+            note: '',
+            createdAt: Date.now(),
+          });
+        }
+        await FBP.set(FBP.STORAGE.commentQueue, queue);
+      }
+      sendResponse({ ok: true, queued: incoming.length });
+    })();
+    return true;
+  }
+
+  if (msg.type === 'CANCEL_WAITING_COMMENTS') {
+    (async () => {
+      const res = await cancelWaitingComments(msg.runId);
+      sendResponse(res);
+    })();
+    return true;
+  }
+
+  if (msg.type === 'CANCEL_COMMENT') {
+    (async () => {
+      const queue = await FBP.get(FBP.STORAGE.commentQueue, []);
+      const found = queue.find((c) => c && c.id === msg.id);
+      if (found && found.status === 'waiting') {
+        found.status = 'cancelled';
+        found.note = 'Cancelled';
+        await FBP.set(FBP.STORAGE.commentQueue, queue);
+      }
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (msg.type === 'COMMENT_DONE') {
+    (async () => {
+      const activeComment = await FBP.get(FBP.STORAGE.activeComment, null);
+      const queue = await FBP.get(FBP.STORAGE.commentQueue, []);
+      const found = queue.find((c) => c && c.id === msg.id);
+      if (found) {
+        found.status = msg.ok ? 'done' : 'failed';
+        found.note = msg.note || (msg.ok ? 'Comment posted' : 'Failed');
+        found.image = null; // Free stored image bytes after comment completes.
+        found.finishedAt = Date.now();
+        await FBP.set(FBP.STORAGE.commentQueue, queue);
+      }
+      await FBP.set(FBP.STORAGE.activeComment, null);
+      if (activeComment?.ownsWindow && activeComment.windowId) {
+        scheduleCloseWindow(activeComment.windowId, 2000);
+      }
+      sendResponse({ ok: true });
     })();
     return true;
   }
@@ -404,6 +741,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'MARK_JOB_DONE') {
     (async () => {
+      const pending = await FBP.get(FBP.STORAGE.pending, null);
       const posts = await FBP.get(FBP.STORAGE.posts, []);
       const post = posts.find((p) => String(p.id) === String(msg.runId));
       if (post) {
@@ -411,6 +749,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         post.summary = msg.summary || '';
         post.finishedAt = Date.now();
         await FBP.set(FBP.STORAGE.posts, posts);
+      }
+      if (pending?.ownsWindow && pending.windowId) {
+        scheduleCloseWindow(pending.windowId, 2500);
       }
       sendResponse({ ok: true });
     })();

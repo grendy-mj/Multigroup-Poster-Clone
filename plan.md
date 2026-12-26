@@ -1,77 +1,63 @@
 # FB Poster - Implementation Plan
 
-Reference basis: **Multigroup Poster** (`bffigfjkllaipccbpnmckgfhmdmlgdda`).
-This plan tracks what is already implemented in `v1.1.0` and organizes the remaining features into testable phases.
-
-## Completed (v1.1.0 baseline)
-- Chrome Side Panel shell (`Ctrl+Shift+Y` / toolbar click), MV3 CSP-compliant Options page, real 16/48/128 PNG icons, `unlimitedStorage`.
-- Single source of truth in `shared.js` (`FBP.STORAGE`, URL normalization for `www`/`web`/`m.facebook.com`, vanity slugs, nested Spintax, Unicode formatter, CSV escaping).
-- Bulk sequential posting with resume across navigations, Lexical-safe single insertion, `Protection` delay presets (`Instant` 5-10s, `Balanced` 30-90s, `Safe` 90-210s), daily limit guard, 1 auto-retry.
-- Side panel UI: `Content` / `Queue` tabs, **Templates** modal, **Variation Builder** (Spintax + saved **Word sets**), **+ Version** rotation, Emoji picker, **Preview**, named **Setup Lists** + FB tab group scanner, History modal + CSV export.
-- Multi-image & photo-only posts (up to 6 images, 8 MB each, **All images / Random 1 per group**).
-- One-off and repeating scheduler (`daily` / `weekly` / `monthly`) via `chrome.alarms`.
+Reference basis: **Multigroup Poster** (`bffigfjkllaipccbpnmckgfhmdmlgdda`, v1.2.9.127).
+This file reflects the **current active plan** only — superseded `v1.0.0` notes (popup UI, single flat comment, single startup delay, inline options script, `www`-only matching) have been replaced.
 
 ---
 
-## Phase 0 - Stabilize First Comment (verified live)
-- [x] Wait for composer dialog to close before searching for the new post.
-- [x] Snapshot existing feed cards (`div[role="feed"] > div`, `[aria-posinset]`, `div[role="article"]`) before clicking Post; target only the **new** post card (or click Facebook's `View post` toast link), never an unrelated post.
-- [x] Detect pending admin approval (`pending-approval`) and skip commenting cleanly instead of hitting the wrong post.
-- [x] Click the target card's **Comment** button if collapsed, and search both the card and any newly opened comment `div[role="dialog"]`.
-- [x] Prefer clicking the comment composer's enabled **Submit / Comment / Send** button, with full `Enter` key fallback, and verify the comment cleared or appeared.
-- [x] Preserve multiline formatting in Facebook's Lexical editor (synthetic `paste` first, `Shift+Enter` fallback).
-- [x] Pin `.topbar` and `.tabs` in `sidepanel.css` so History, Settings, Help, and Queue stay visible while scrolling.
-- [x] Confirmed end-to-end on a live test Facebook group (multiline post + first comment).
+## Completed & Verified Live
+- [x] **MV3 Chrome Side Panel architecture** (`Ctrl+Shift+Y` / toolbar click), sticky header & tabs, CSP-compliant `options.html` + `options.js`, real 16/48/128 PNG icons, `unlimitedStorage`, `scripting`, `power`, and `_ref/` excluded via `.gitignore`.
+- [x] **Shared utilities (`shared.js`)**: unified `FBP.STORAGE` keys (with corrupted-storage array guards), `www` / `web` / `m.facebook.com` URL & vanity-slug normalization, nested Spintax, Unicode formatter (`B/I/U/H1/H2/bullet/number`), CSV helpers.
+- [x] **Core composer & publishing**: bulk sequential run engine with cross-navigation resume, auto-injection on open tabs, **+ Version** rotation, **Variation Builder** (Spintax + **Word sets**), **Templates**, Emoji picker, **Preview**, named **Setup Lists** + FB tab scanner, **History** + CSV export.
+- [x] **Lexical multiline & First Comment stabilization**: paste-first insertion (`Shift+Enter` fallback), feed-card/dialog/`View post` targeting, pending-approval detection, submit-button + `Enter` fallback, live-verified on Facebook.
 
 ---
 
-## Phase 1 - Safety, Pacing & Visibility (implemented, needs live Chrome pass)
-- [x] **Custom delay range (10-300s)** with extra random jitter (`0-60s`) in Protection card and Settings.
-- [x] **Shuffle group order** toggle per run.
-- [x] **Batch pauses** (pause `N` to `N+1.5` min every `M` posts, configurable in Settings) and **automatic volume slowdown** (`+25%` at 15+ daily, `+50%` at 25+ daily).
-- [x] **Randomized retry pause** (`8-20s`, replacing fixed 3s retry delay).
-- [x] **Pre-Flight Check modal** before `Publish Now`: flags tight spacing (`<30s` on 3+ groups), identical text/comments without Spintax, and groups posted within the last 2 hours.
-- [x] **Live per-group run log** inside the side panel (row-by-row status: waiting, posting, retrying, posted, in review, failed + note).
-- [x] **Post History upgrades**: grouped by date (`Today`, `Yesterday`, formatted date), posted/failed/comment counts, plain-word failure reasons (`FBP.friendlyReason`), and **Remove failing** one-click cleanup across active groups & saved Setup Lists.
-- [x] **CSV / TXT / TSV group list import** inside the Groups & Lists modal (dedupes and extracts Facebook group URLs; Excel users can Save As CSV). *(Raw binary `.xlsx` parsing intentionally deferred to stay zero-dependency.)*
-- [x] **Planning & Frequency scheduler upgrades** (from reference modal):
-  - [x] Segmented `Once / Daily / Weekly / Monthly` toggle with split date + time pickers.
-  - [x] **Natural start time** toggle: adds random `0-15 min` forward jitter on each run (never earlier), advancing from `baseRunAt` on repeats so schedule never drifts.
-  - [x] Local timezone display via `Intl.DateTimeFormat().resolvedOptions().timeZone`.
-  - [x] Live **Next run** preview pill.
-  - [x] **Keep-awake** (`chrome.power.requestKeepAwake('system')`) in the hour before a scheduled post (via `fbp-wake-*` alarm) and while a run is active; released afterwards.
-- [ ] Live Chrome verification of Phase 1 (most tested with no fatal errors; finish spot-checking remaining items like batch pause, CSV import, repeating alarms, and `chrome.power` keep-awake).
+## Implemented - Pending Full Live Chrome Pass
+
+### Safety, Pacing, Visibility & Scheduler (Phase 1)
+- [x] **Protection presets & custom pacing**: `Instant` (5-10s), `Balanced` (30-90s), `Safe` (90-210s), `Custom` (10-300s + 0-60s jitter), daily volume slowdown (`+25%` at 15+, `+50%` at 25+), batch pauses, daily limit, group-order shuffle, randomized retry pause (`8-20s`).
+- [x] **Pre-Flight Check modal** (tight spacing, identical text/comment, 2h repeat overlap).
+- [x] **Live per-group run log** inside the side panel active-run card.
+- [x] **Post History upgrades**: grouped by date with ok/fail/comment counts, plain-word failure reasons, and one-click **Remove failing** cleanup across active groups & saved lists.
+- [x] **CSV / TXT / TSV group list import** inside Groups & Lists (raw binary `.xlsx` deferred to stay zero-dependency).
+- [x] **Planning & Frequency scheduler**: segmented `Once / Daily / Weekly / Monthly`, split date/time pickers, **Natural start time** (0-15m forward jitter from `baseRunAt`), local timezone display, live **Next run** preview pill, and `chrome.power` keep-awake 1 hour before scheduled runs.
+- [ ] Finish spot-checking remaining Phase 1 items live (batch pause, CSV import, repeating alarms, `chrome.power` keep-awake).
+
+### Timed & Multi First Comments (Phase 2)
+- [x] Up to **3 comments per post**, each with optional text, photo, and delay (`Immediately`, `15m`, `1h`, `3h`, or custom `1-1440m`).
+- [x] Post permalink capture (`FBP.normalizePostPermalink`) + `fbp-cmt-*` alarms per group post.
+- [x] Toolbar badge count (`chrome.action.setBadgeText`), waiting summary + next due time, **Cancel all** / **Stop** cancellation.
+- [x] **Posts-come-first priority** (defers due comments 2 min during active runs) + **schedule overlap warning** in **Planning & Frequency**.
+- [ ] Live Chrome pass: photo comment upload, permalink capture, delayed comment alarm dispatch, badge count, Stop/Cancel.
+
+### Media Depth & Image Spintax (Phase 3)
+- [x] **Image Spintax** via `OffscreenCanvas` (`<canvas>` fallback): 1-3% crop, optional mirror, brightness/contrast jitter (`0.96-1.04`), minimal pixel noise, fresh metadata re-encode (skips videos & GIFs).
+- [x] **Image Sets** (`fbp_imageSets`): reusable named media sets with random per-group rotation (avoids consecutive repeats).
+- [x] **Video upload** (`.mp4` / `.mov` / `.webm`, up to 40 MB, `45s` upload wait) and **link-preview wait** (`5s` on URL-only posts).
+- [x] **Text background styles (`Aa`)** popover for short text-only posts (`<=130` chars, no media), persisted in Templates.
+- [ ] Live Chrome pass: Image Spintax visual/hash check, Image Sets rotation, video upload, link preview wait, and `Aa` swatch matching.
+
+### Background Execution (Safe Mode - Clean-Room)
+- [x] **Background Window Safe Mode**: opens a minimized/unfocused Chrome window (`chrome.windows.create`), injects tab-scoped `MAIN`-world keep-alive across navigations (zero effect on user tabs), auto-closes on finish/stop, and handles manual window close cleanly. Toggleable in **Protection** and **Settings** (defaults ON for both runs and timed comments).
+- [ ] Live Chrome pass: verify background posting & timed comments finish cleanly while browsing another tab.
 
 ---
 
-## Phase 2 - Timed & Multi First Comments
-- [ ] Up to **3 comments per post**, each with optional text, photo, and timing (`Immediately`, `15m`, `1h`, `3h`, or custom up to `24h` after each group's own post).
-- [ ] Persist exact post permalink after publishing so delayed comments open the right post via `chrome.alarms`.
-- [ ] **Toolbar badge count** (`chrome.action.setBadgeText`) showing waiting comments.
-- [ ] **Comment row summary** showing count waiting + next due time; **Stop** cancels remaining queued comments.
-- [ ] **Posts-come-first priority**: defer due comments while an active posting run is in progress, plus **schedule overlap warning**.
+## Next Up
 
----
-
-## Phase 3 - Media Depth & Image Spintax
-- [ ] **Image Spintax** via `OffscreenCanvas`: light crop, optional mirror, subtle brightness/contrast jitter, minimal noise, and fresh metadata export per group.
-- [ ] **Image Sets**: reusable named sets of photos/videos; each group post picks one set at random.
-- [ ] **Video upload** support (`.mp4` / `.mov`) and link-preview verification.
-- [ ] **Text background styles (`Aa`)** for short text-only posts.
-
----
-
-## Phase 4 - Identity, Buy & Sell, and Auto Share
+### Phase 4 - Identity, Buy & Sell, and Auto Share
 - [ ] **Post & comment as Page or Profile** switcher (where Facebook and the group allow it), plus direct Page feed posting.
 - [ ] **Buy & Sell group detection**: badge Buy & Sell groups before posting.
-- [ ] **Buy & Sell listing flow** (item / vehicle / home, up to 20 groups per run, title/price/description/photos preview, `"in review"` status).
+- [ ] **Buy & Sell listing flow**: item / vehicle / home (up to 20 groups per run, title/price/description/photos preview, `"in review"` status).
 - [ ] **Facebook Auto Share**:
-  - Share existing post URL to saved group lists (`Share original` vs. `Copy into new post`).
+  - Share an existing post URL to saved group lists (`Share original` vs. `Copy into new post`).
   - Scheduled and recurring re-share batches.
   - Auto-share new Page / profile posts to a linked group list.
 
----
-
-## Phase 5 - Fast Mode & AI / MCP Connector
-- [ ] **Fast vs. Safe posting mode** (keep Safe composer mode as default; evaluate Fast mode carefully against Facebook's terms/rate limits).
+### Phase 5 - Optional Fast Mode & AI / MCP Connector
+- [ ] **Optional Fast Mode** (direct web requests alongside Safe Background Window mode, based on REA architecture findings — evaluate maintenance/rate-limit/ToS trade-offs first):
+  - `declarativeNetRequestWithHostAccess` header rule (`Origin: https://www.facebook.com` on extension POSTs to `facebook.com` API/upload endpoints).
+  - Session token fetch (`/ajax/dtsg/?__a=1`) + direct media upload + `/api/graphql/` mutation with configurable template fallback to Safe mode.
+- [ ] **Enhanced safety pacing (optional)**: ban-strike cooldown tracker (`24h / 72h / 168h / 720h`) and duplicate-content similarity warning before posting.
 - [ ] **Optional MCP Connector** for ChatGPT / Claude: local draft-confirm-publish bridge with pairing code (never exposing Facebook credentials).
