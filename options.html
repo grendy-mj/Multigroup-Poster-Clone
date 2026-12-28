@@ -166,6 +166,17 @@
     </section>
 
     <section>
+      <h2>Account Cooldown Tracker</h2>
+      <div id="strike-status" class="hint">Loading...</div>
+      <div class="hint">Escalating cooldowns on Facebook action blocks: 24h &rarr; 72h &rarr; 168h (7d) &rarr; 720h (30d).</div>
+      <div class="actions">
+        <button type="button" class="btn-secondary" id="record-strike">Record strike</button>
+        <button type="button" class="btn-danger" id="reset-strikes">Reset cooldown</button>
+        <span class="status" id="strike-flash" role="status" aria-live="polite"></span>
+      </div>
+    </section>
+
+    <section>
       <h2>Default Groups</h2>
       <label for="groups">One Facebook group URL per line</label>
       <textarea id="groups" placeholder="https://www.facebook.com/groups/your-group/"></textarea>

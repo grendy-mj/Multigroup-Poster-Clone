@@ -49,17 +49,20 @@ This file reflects the **current active plan** only — superseded `v1.0.0` note
 ### Phase 4 - Identity, Buy & Sell, and Auto Share (implemented, needs live Chrome pass)
 - [x] **Post & comment as Page or Profile** switcher (`postAsName` saved in `fbp_pages`, passed to runs and timed comments, switches identity when Facebook offers a switcher) + direct **Page feed posting** targets.
 - [x] **Buy & Sell group detection**: auto-detects Buy & Sell groups during runs (`fbp_groupMeta`) and shows toggleable **Buy & Sell** badges inside the Groups & Lists modal.
-- [x] **Buy & Sell listing flow**: `item` / `vehicle` / `home` categories, Title/Price/Location/Description (Spintax) + photos + Image Spintax + live preview + **20-group cap** + `"in review"` status.
+- [x] **Buy & Sell listing flow**: `item` / `vehicle` / `home` categories, Title/Price/Condition/Location (autocomplete dropdown)/Meetup preferences (`Public meetup`, `Door pick-up`, `Door drop-off`)/Description (Spintax) + required photo upload + Image Spintax + live preview + **20-group cap** + `"in review"` status.
+- [x] **EN/ID post button selector & diagnostic fix**: relative `postButtonLabels`, moderated/Indonesian submit labels (`Submit`, `Posting`, `Kirim`, `Terbitkan`, `Publikasikan`), topmost dialog scoping, and disabled-vs-missing button diagnostics.
 - [x] **Facebook Auto Share**:
   - [x] Share an existing post URL to saved group lists (`Share original` vs. `Copy into new post`).
   - [x] Scheduled and recurring re-share batches (via `Planning & Frequency`).
   - [x] Auto-share new Page posts watcher (`fbp_autoShareRules`, `fbp-share-watch` alarm every 30 min).
-- [ ] Live Chrome verification of Phase 4 (Page switcher, Buy & Sell detection/listing wizard, Auto Share original/copy, and Page auto-share watcher selectors on live Facebook).
+- [ ] Live Chrome verification of Phase 4 (Page switcher, Buy & Sell end-to-end listing wizard, Auto Share original/copy, and Page auto-share watcher selectors on live Facebook).
 
-### Phase 5 - Optional Fast Mode & AI / MCP Connector
-- [ ] **Optional Fast Mode** (direct web requests alongside Safe Background Window mode, based on REA architecture findings — evaluate maintenance/rate-limit/ToS trade-offs first):
+### Phase 5 - Enhanced Safety, Optional Fast Mode & AI / MCP Connector
+- [x] **Enhanced safety pacing**:
+  - [x] **Ban-strike cooldown tracker** (`fbp_strikes`, escalating `24h / 72h / 168h / 720h`, auto-pause on EN/ID restriction warnings without retry, blocks scheduled runs during cooldown, manual override in Pre-Flight, **Record strike** / **Reset** UI in Protection & Settings).
+  - [x] **Duplicate-content similarity warning** in Pre-Flight (token/trigram Jaccard against last 7d/50 history `textPreview`s at `>=72%`, plus cross-version & cross-comment similarity at `>=80%`).
+- [ ] **Optional Fast Mode** (direct web requests alongside Safe Background Window mode — evaluate ban-risk/maintenance/ToS trade-offs before enabling, especially on newer accounts):
   - `declarativeNetRequestWithHostAccess` header rule (`Origin: https://www.facebook.com` on extension POSTs to `facebook.com` API/upload endpoints).
   - Session token fetch (`/ajax/dtsg/?__a=1`) + direct media upload + `/api/graphql/` mutation with configurable template fallback to Safe mode.
-- [ ] **Enhanced safety pacing (optional)**: ban-strike cooldown tracker (`24h / 72h / 168h / 720h`) and duplicate-content similarity warning before posting.
 - [x] **Local MCP Connector** (clean-room, zero-dependency `mcp-server/server.js` + `AI Assistant (Local MCP)` modal + `Pending AI Draft` review card): HTTP bridge (`127.0.0.1:4789`, pairing code + Bearer token), 30s `chrome.alarms` polling, MCP JSON-RPC over `/mcp` and `--stdio`, draft-only confirmation gate (never auto-publishes, never exposes FB cookies/passwords).
-- [ ] Live Chrome + MCP client test pass (pair extension with `node mcp-server/server.js`, send `create_draft`, review & load draft into composer). *(Optional later: HTTPS relay for ChatGPT/Claude web.)*
+- [ ] Live Chrome + MCP client test pass (pair extension with `node mcp-server/server.js`, send `create_draft`, review & load draft into composer). *(Optional later: HTTPS/OAuth relay for ChatGPT/Claude web.)*

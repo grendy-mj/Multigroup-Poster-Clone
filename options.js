@@ -26,6 +26,24 @@
   const historyEl = $('history');
   const historyStatus = $('history-status');
 
+  const strikeStatusEl = $('strike-status');
+  const strikeFlashEl = $('strike-flash');
+  const resetStrikesBtn = $('reset-strikes');
+
+  function renderStrikes(raw) {
+    const st = FBP.getStrikeState(raw);
+    if (st.activeCooldown) {
+      strikeStatusEl.textContent = `Cooldown active: Strike #${st.count}, ${st.remainingLabel} remaining. Last reason: ${st.lastReason || 'Restriction detected'}`;
+      resetStrikesBtn.disabled = false;
+    } else if (st.count > 0) {
+      strikeStatusEl.textContent = `Cooldown ended (${st.count} past strike${st.count === 1 ? '' : 's'}). Next strike cooldown: ${st.nextCooldownHours}h.`;
+      resetStrikesBtn.disabled = false;
+    } else {
+      strikeStatusEl.textContent = `Clear (0 strikes). Next strike cooldown: ${st.nextCooldownHours}h.`;
+      resetStrikesBtn.disabled = true;
+    }
+  }
+
   function flash(el, text, isErr = false) {
     el.textContent = text;
     el.classList.toggle('is-err', isErr);
@@ -77,6 +95,8 @@
 
     const history = await FBP.get(FBP.STORAGE.history, []);
     renderHistory(history);
+
+    renderStrikes(await FBP.get(FBP.STORAGE.strikes, null));
   }
 
   $('save-settings').addEventListener('click', async () => {
@@ -163,9 +183,24 @@
     flash(historyStatus, 'Cleared');
   });
 
+  $('record-strike').addEventListener('click', async () => {
+    const next = FBP.applyStrike(await FBP.get(FBP.STORAGE.strikes, null), 'Manual strike recorded');
+    await FBP.set(FBP.STORAGE.strikes, next);
+    renderStrikes(next);
+    flash(strikeFlashEl, `Strike #${next.count} recorded`, true);
+  });
+
+  resetStrikesBtn.addEventListener('click', async () => {
+    const cleared = { count: 0, lastAt: 0, cooldownUntil: 0, lastReason: '', history: [] };
+    await FBP.set(FBP.STORAGE.strikes, cleared);
+    renderStrikes(cleared);
+    flash(strikeFlashEl, 'Cooldown reset');
+  });
+
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'local') return;
     if (changes[FBP.STORAGE.history]) renderHistory(changes[FBP.STORAGE.history].newValue || []);
+    if (changes[FBP.STORAGE.strikes]) renderStrikes(changes[FBP.STORAGE.strikes].newValue || null);
   });
 
   load();

@@ -371,7 +371,7 @@
     for (const btn of buttons) {
       const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim().toLowerCase();
       if (POST_BUTTON_TEXTS.has(label) && isButtonDisabled(btn)) {
-        return `${prefix} ("${label}") stayed disabled (text/media not accepted or posting limited by Facebook).`;
+        return `${prefix} ("${label}") stayed disabled (check text/media or whether this group allows posting).`;
       }
     }
     const labels = [...new Set(
@@ -1956,7 +1956,9 @@
         if (cancelRequested) return;
 
         // One automatic retry with randomized pause (8-20s) on transient failure.
-        if (!result.ok && pending.retryOnce && (pending.attempt || 0) < 1) {
+        // Never retry if Facebook returned an action-block / restriction warning.
+        const hitBlock = !result.ok && FBP.isActionBlockedReason(result.reason);
+        if (!result.ok && !hitBlock && pending.retryOnce && (pending.attempt || 0) < 1) {
           const retryMs = FBP.randomRetryDelayMs();
           await updatePending((p) => {
             p.attempt = (p.attempt || 0) + 1;
@@ -1989,6 +1991,9 @@
         })();
 
         const isPendingApproval = result.ok && result.commentStatus === 'pending-approval';
+        const previewSource = pending.runType === 'listing' && pending.listing
+          ? [pending.listing.title, version.text].filter(Boolean).join(' ')
+          : version.text;
         const entry = {
           group: targetUrl,
           status: result.ok ? 'ok' : 'failed',
@@ -1999,9 +2004,14 @@
           at: Date.now(),
           reason: result.ok ? commentNote : FBP.friendlyReason(result.reason),
           versionIndex: version.index,
+          textPreview: String(previewSource || '').replace(/\s+/g, ' ').trim().slice(0, 240),
         };
         await addHistory(entry);
         const newDailyCount = result.ok ? await incrementDailyCount() : daily;
+
+        if (hitBlock) {
+          safeSend({ type: 'RECORD_STRIKE', reason: result.reason });
+        }
 
         const updated = await updatePending((p) => {
           p.results.push({
@@ -2028,6 +2038,11 @@
         });
 
         if (!updated || updated.status !== 'running') return;
+
+        if (hitBlock) {
+          await finishRun(updated, 'stopped', 'Paused: possible Facebook restriction detected (cooldown started)');
+          return;
+        }
 
         if (updated.index >= updated.groups.length) {
           const okCount = updated.results.filter((r) => r.ok).length;

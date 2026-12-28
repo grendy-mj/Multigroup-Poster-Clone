@@ -738,6 +738,41 @@ select:focus-visible {
   color: var(--ink-muted);
 }
 
+.strike-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+}
+
+.strike-box.is-active {
+  border-color: #f59e0b;
+  background: #fffbeb;
+}
+
+.strike-summary {
+  font-size: 11.5px;
+  color: var(--ink);
+  min-width: 0;
+  flex: 1 1 150px;
+}
+
+.strike-box.is-active .strike-summary {
+  color: #92400e;
+  font-weight: 600;
+}
+
+.strike-actions {
+  display: flex;
+  gap: 5px;
+}
+
 .run-log {
   display: flex;
   flex-direction: column;

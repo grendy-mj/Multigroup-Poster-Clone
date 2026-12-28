@@ -354,6 +354,15 @@ async function startRunFromJob(job, preferredTabId) {
     return { ok: false, error: 'Enter a valid Facebook post URL to share.' };
   }
 
+  // Guard scheduled/automatic runs during active ban-strike cooldown unless explicitly overridden.
+  const strikeState = FBP.getStrikeState(await FBP.get(FBP.STORAGE.strikes, null));
+  if (strikeState.activeCooldown && !job.allowDuringCooldown) {
+    return {
+      ok: false,
+      error: `Account cooldown active (Strike #${strikeState.count}, ${strikeState.remainingLabel} left). Reset or override in Protection/Settings.`,
+    };
+  }
+
   const settings = {
     ...FBP.DEFAULT_SETTINGS,
     ...(await FBP.get(FBP.STORAGE.settings, {})),
@@ -1054,6 +1063,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     (async () => {
       const res = await aiSyncAndPoll();
       sendResponse(res);
+    })();
+    return true;
+  }
+
+  if (msg.type === 'RECORD_STRIKE') {
+    (async () => {
+      const current = await FBP.get(FBP.STORAGE.strikes, null);
+      const next = FBP.applyStrike(current, msg.reason || 'Possible Facebook restriction');
+      await FBP.set(FBP.STORAGE.strikes, next);
+      sendResponse({ ok: true, strikes: FBP.getStrikeState(next) });
+    })();
+    return true;
+  }
+
+  if (msg.type === 'RESET_STRIKES') {
+    (async () => {
+      const cleared = { count: 0, lastAt: 0, cooldownUntil: 0, lastReason: '', history: [] };
+      await FBP.set(FBP.STORAGE.strikes, cleared);
+      sendResponse({ ok: true, strikes: FBP.getStrikeState(cleared) });
     })();
     return true;
   }

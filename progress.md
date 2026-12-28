@@ -44,7 +44,10 @@ Removed obsolete files from `v1.0.0`: `popup.html`, `popup.js`, and 1x1 `icon.pn
 | **Image Sets** (reusable named sets, random set rotation per group) | Implemented (needs live FB pass) |
 | Link-preview wait (`5s` on URL-only posts) & **`Aa` background styles** (`<=130` chars text-only) | Implemented (needs live FB pass) |
 | **Post/comment as Page or Profile** + direct Page feed posting | Implemented (needs live FB pass) |
-| **Buy & Sell** group detection/badges + listing wizard (`Item`/`Vehicle`/`Home`, 20-group cap, preview, `"in review"`) | Implemented (needs live FB pass) |
+| **Buy & Sell** group detection/badges + listing wizard (`Item`/`Vehicle`/`Home`, Condition, Location autocomplete, Meetup checkboxes, required photo, 20-group cap, preview, `"in review"`) | Implemented (needs live FB re-test) |
+| **EN/ID post button selectors & diagnostics** (`Submit`/`Posting`/`Kirim`/`Terbitkan`/`Publikasikan`, relative dialog scope, disabled vs. missing report) | Implemented (needs live FB re-test) |
+| **Ban-strike cooldown tracker** (`24h/72h/168h/720h`, `fbp_strikes`, auto-pause on restriction, scheduled-run guard, manual Record/Reset in Protection & Settings) | Implemented & unit-tested |
+| **Duplicate-content similarity warning** (Pre-Flight check vs. last 7d/50 history `textPreview`s, draft versions, and draft comments) | Implemented & unit-tested |
 | **Auto Share** (`Share original` / `Copy into new post`, scheduled re-share, 30m Page watcher rules) | Implemented (needs live FB pass) |
 | **Local MCP Connector** (`mcp-server/server.js`, HTTP `/mcp` + `--stdio`, pairing code + Bearer token, 30s polling, `Pending AI Draft` review card) | Implemented & E2E tested locally (needs live Chrome + AI client pass) |
 | **Background Window Safe Mode** (minimized/unfocused window, tab-scoped keep-alive, auto-close on finish/stop) | Implemented (needs live Chrome pass) |
@@ -60,7 +63,7 @@ Removed obsolete files from `v1.0.0`: `popup.html`, `popup.js`, and 1x1 `icon.pn
 ## Still Pending
 
 - Live test pass for: Phase 2 timed/photo comments & badge, Phase 3 media/Image Spintax/Sets/video/`Aa`, and Background Window Safe Mode.
-- Feature phases remaining (see [plan.md](file:///C:/Users/Grendy/Documents/fb-poster/plan.md)): Phase 5 remaining items (optional Fast GraphQL mode, strike cooldown/duplicate warning, optional hosted HTTPS/OAuth relay for web MCP clients).
+- Feature phases remaining (see [plan.md](file:///C:/Users/Grendy/Documents/fb-poster/plan.md)): optional **Fast Mode** (direct GraphQL requests) and optional **hosted HTTPS/OAuth relay** for web MCP clients.
 
 ## Load Unpacked
 

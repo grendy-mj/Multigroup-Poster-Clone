@@ -92,6 +92,10 @@
     commentImageInput: $('comment-image-input'),
     protectionBody: $('protection-body'),
     btnToggleProtection: $('btn-toggle-protection'),
+    strikeBox: $('strike-box'),
+    strikeSummary: $('strike-summary'),
+    btnRecordStrike: $('btn-record-strike'),
+    btnResetStrikes: $('btn-reset-strikes'),
     protDot: $('prot-dot'),
     protLabel: $('prot-label'),
     protDesc: $('prot-desc'),
@@ -324,6 +328,22 @@
       btn.classList.toggle('is-selected', selected);
       btn.setAttribute('aria-checked', String(selected));
     });
+  }
+
+  async function renderStrikeStatus() {
+    if (!els.strikeBox || !els.strikeSummary) return;
+    const state = FBP.getStrikeState(await FBP.get(FBP.STORAGE.strikes, null));
+    els.strikeBox.classList.toggle('is-active', state.activeCooldown);
+    if (state.activeCooldown) {
+      els.strikeSummary.textContent = `Cooldown active: Strike #${state.count} · ${state.remainingLabel} left${state.lastReason ? ` (${state.lastReason})` : ''}`;
+      els.btnResetStrikes.hidden = false;
+    } else if (state.count > 0) {
+      els.strikeSummary.textContent = `Cooldown ended (${state.count} past strike${state.count === 1 ? '' : 's'}; next: ${state.nextCooldownHours}h)`;
+      els.btnResetStrikes.hidden = false;
+    } else {
+      els.strikeSummary.textContent = `Account cooldown: Clear (0 strikes; next: ${state.nextCooldownHours}h)`;
+      els.btnResetStrikes.hidden = true;
+    }
   }
 
   async function saveSettingsPatch(patch) {
@@ -1424,8 +1444,11 @@
   async function publishNow() {
     const job = buildJobPayload();
     if (!job) return;
-    const history = await FBP.get(FBP.STORAGE.history, []);
-    const warnings = FBP.runPreFlight(job, history, settingsCache);
+    const [history, strikes] = await Promise.all([
+      FBP.get(FBP.STORAGE.history, []),
+      FBP.get(FBP.STORAGE.strikes, null),
+    ]);
+    const warnings = FBP.runPreFlight(job, history, settingsCache, strikes);
     if (warnings.length) {
       pendingPreFlightJob = job;
       els.preflightWarnings.innerHTML = '';
@@ -2160,11 +2183,25 @@
     els.schedTime.addEventListener('change', updateSchedulePreview);
     els.schedNatural.addEventListener('change', updateSchedulePreview);
 
+    els.btnRecordStrike?.addEventListener('click', async () => {
+      const current = await FBP.get(FBP.STORAGE.strikes, null);
+      const next = FBP.applyStrike(current, 'Manual strike recorded');
+      await FBP.set(FBP.STORAGE.strikes, next);
+      await renderStrikeStatus();
+      const st = FBP.getStrikeState(next);
+      showNotice(`Cooldown started: Strike #${st.count} (${st.remainingLabel}).`, 'err');
+    });
+    els.btnResetStrikes?.addEventListener('click', async () => {
+      await FBP.set(FBP.STORAGE.strikes, { count: 0, lastAt: 0, cooldownUntil: 0, lastReason: '', history: [] });
+      await renderStrikeStatus();
+      showNotice('Strike cooldown cleared.', 'ok');
+    });
+
     $('btn-preflight-proceed').addEventListener('click', async () => {
       const job = pendingPreFlightJob;
       pendingPreFlightJob = null;
       closeModal('modal-preflight');
-      if (job) await dispatchRunNow(job);
+      if (job) await dispatchRunNow({ ...job, allowDuringCooldown: true });
     });
 
     $('btn-publish').addEventListener('click', publishNow);
@@ -2244,6 +2281,7 @@
       }
       if (changes[FBP.STORAGE.aiDrafts]) renderAiDraftBanner();
       if (changes[FBP.STORAGE.aiBridge] && openModalId === 'modal-ai') renderAiBridgeStatus();
+      if (changes[FBP.STORAGE.strikes]) renderStrikeStatus();
       if (changes[FBP.STORAGE.history] && openModalId === 'modal-history') renderHistory();
     });
   }
@@ -2267,6 +2305,7 @@
     renderSavedPages();
     renderDraftComments();
     renderBgStyleButton();
+    await renderStrikeStatus();
     await renderDailyMeta();
     await renderQueue();
     await renderActiveRun();

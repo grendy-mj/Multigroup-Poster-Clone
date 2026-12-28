@@ -22,9 +22,12 @@
     imageSets: 'fbp_imageSets',
     aiBridge: 'fbp_aiBridge',
     aiDrafts: 'fbp_aiDrafts',
+    strikes: 'fbp_strikes',
     settings: 'fbp_settings',
     dailyCount: 'fbp_dailyCount',
   };
+
+  const FBP_STRIKE_COOLDOWN_HOURS = [24, 72, 168, 720];
 
   const FBP_PROTECTION = {
     instant: { id: 'instant', label: 'Instant', minSec: 5, maxSec: 10, desc: '5-10s between groups' },
@@ -239,8 +242,183 @@
     return failing.sort((a, b) => b.fail - a.fail);
   }
 
-  function fbpRunPreFlight(job, history, settings) {
+  function fbpFormatDurationShort(ms) {
+    const totalMin = Math.max(1, Math.ceil(Number(ms || 0) / 60000));
+    if (totalMin < 60) return `${totalMin}m`;
+    const hours = Math.floor(totalMin / 60);
+    const mins = totalMin % 60;
+    if (hours < 24) return mins ? `${hours}h ${mins}m` : `${hours}h`;
+    const days = Math.floor(hours / 24);
+    const remHours = hours % 24;
+    return remHours ? `${days}d ${remHours}h` : `${days}d`;
+  }
+
+  function fbpIsActionBlockedReason(text) {
+    const s = String(text || '').toLowerCase();
+    if (!s) return false;
+    const phrases = [
+      'action blocked',
+      'temporarily blocked',
+      'temporarily restricted',
+      'posting limited',
+      'limited by facebook',
+      "can't use this feature",
+      'you are temporarily blocked',
+      'limit how often you can post',
+      'suspended',
+      'try again later',
+      'diblokir sementara',
+      'dibatasi sementara',
+      'akun anda dibatasi',
+      'tidak dapat menggunakan fitur ini',
+      'terlalu cepat',
+    ];
+    return phrases.some((p) => s.includes(p));
+  }
+
+  function fbpGetStrikeState(raw, now = Date.now()) {
+    const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const count = Math.max(0, Math.floor(Number(src.count) || 0));
+    const cooldownUntil = Math.max(0, Number(src.cooldownUntil) || 0);
+    const lastAt = Math.max(0, Number(src.lastAt) || 0);
+    const lastReason = String(src.lastReason || '');
+    const history = Array.isArray(src.history) ? src.history.slice(-20) : [];
+    const activeCooldown = cooldownUntil > now;
+    const remainingMs = activeCooldown ? cooldownUntil - now : 0;
+    const nextCooldownHours = FBP_STRIKE_COOLDOWN_HOURS[Math.min(count, FBP_STRIKE_COOLDOWN_HOURS.length - 1)];
+    return {
+      count,
+      lastAt,
+      cooldownUntil,
+      lastReason,
+      history,
+      activeCooldown,
+      remainingMs,
+      remainingLabel: activeCooldown ? fbpFormatDurationShort(remainingMs) : '',
+      nextCooldownHours,
+    };
+  }
+
+  function fbpApplyStrike(raw, reason = 'Manual strike recorded', now = Date.now()) {
+    const st = fbpGetStrikeState(raw, now);
+    const nextCount = st.count + 1;
+    const hours = FBP_STRIKE_COOLDOWN_HOURS[Math.min(nextCount - 1, FBP_STRIKE_COOLDOWN_HOURS.length - 1)];
+    const cooldownUntil = now + hours * 60 * 60 * 1000;
+    const cleanReason = String(reason || 'Possible Facebook restriction').trim().slice(0, 180);
+    const history = [...st.history, { at: now, hours, reason: cleanReason }].slice(-20);
+    return {
+      count: nextCount,
+      lastAt: now,
+      cooldownUntil,
+      lastReason: cleanReason,
+      history,
+    };
+  }
+
+  function fbpStripSpintaxSample(text) {
+    return String(text || '')
+      .replace(/\{([^{}]+)\}/g, (_, group) => group.split('|')[0] || '')
+      .toLowerCase()
+      .replace(/https?:\/\/\S+/g, ' ')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function fbpTextSimilarity(a, b) {
+    const sa = fbpStripSpintaxSample(a);
+    const sb = fbpStripSpintaxSample(b);
+    if (!sa || !sb) return 0;
+    if (sa === sb) return 1;
+
+    const tokA = new Set(sa.split(' ').filter((w) => w.length >= 2));
+    const tokB = new Set(sb.split(' ').filter((w) => w.length >= 2));
+    let tokenScore = 0;
+    if (tokA.size && tokB.size) {
+      let inter = 0;
+      for (const t of tokA) if (tokB.has(t)) inter++;
+      tokenScore = inter / (tokA.size + tokB.size - inter);
+    }
+
+    // Character trigram Jaccard catches near-duplicate wording & short posts.
+    let triScore = 0;
+    if (sa.length >= 4 && sb.length >= 4) {
+      const triA = new Set();
+      const triB = new Set();
+      for (let i = 0; i <= sa.length - 3; i++) triA.add(sa.slice(i, i + 3));
+      for (let i = 0; i <= sb.length - 3; i++) triB.add(sb.slice(i, i + 3));
+      let inter = 0;
+      for (const t of triA) if (triB.has(t)) inter++;
+      triScore = inter / (triA.size + triB.size - inter);
+    }
+
+    return Math.max(tokenScore, triScore);
+  }
+
+  function fbpFindSimilarContentWarnings(job, history) {
     const warnings = [];
+    const versions = Array.isArray(job?.versions)
+      ? job.versions.map((v) => String(v || '').trim()).filter(Boolean)
+      : [];
+    const comments = Array.isArray(job?.comments)
+      ? job.comments.map((c) => String(c?.text || '').trim()).filter(Boolean)
+      : [];
+
+    // 1. Check draft versions against each other.
+    for (let i = 0; i < versions.length; i++) {
+      for (let j = i + 1; j < versions.length; j++) {
+        const sim = fbpTextSimilarity(versions[i], versions[j]);
+        if (sim >= 0.8) {
+          warnings.push(`Draft Version ${i + 1} and Version ${j + 1} are ${Math.round(sim * 100)}% similar. Change wording further to reduce duplicate risk.`);
+          break;
+        }
+      }
+    }
+
+    // 2. Check draft comments against each other.
+    for (let i = 0; i < comments.length; i++) {
+      for (let j = i + 1; j < comments.length; j++) {
+        const sim = fbpTextSimilarity(comments[i], comments[j]);
+        if (sim >= 0.8) {
+          warnings.push(`Comment #${i + 1} and Comment #${j + 1} are ${Math.round(sim * 100)}% similar. Vary your follow-up comments.`);
+          break;
+        }
+      }
+    }
+
+    // 3. Check primary draft text against recent History (last 7 days, last 50 entries).
+    const probeText = job?.runType === 'listing'
+      ? [job?.listing?.title, versions[0]].filter(Boolean).join(' ')
+      : (versions[0] || '');
+    if (probeText && fbpStripSpintaxSample(probeText).length >= 10) {
+      const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+      const recent = (Array.isArray(history) ? history : [])
+        .filter((h) => h && h.status === 'ok' && h.at >= weekAgo && h.textPreview)
+        .slice(-50)
+        .reverse();
+      let best = null;
+      for (const h of recent) {
+        const sim = fbpTextSimilarity(probeText, h.textPreview);
+        if (sim >= 0.72 && (!best || sim > best.sim)) {
+          best = { sim, entry: h };
+        }
+      }
+      if (best) {
+        const ago = fbpFormatDurationShort(Date.now() - best.entry.at);
+        warnings.push(`Post text is ${Math.round(best.sim * 100)}% similar to a post from ${ago} ago (${fbpGroupLabel(best.entry.group)}). Vary wording or add Spintax before posting.`);
+      }
+    }
+
+    return warnings;
+  }
+
+  function fbpRunPreFlight(job, history, settings, strikes) {
+    const warnings = [];
+    const strikeState = fbpGetStrikeState(strikes);
+    if (strikeState.activeCooldown) {
+      warnings.push(`Cooldown active: Strike #${strikeState.count} (${strikeState.remainingLabel} left). Continuing may risk a longer restriction.`);
+    }
+
     const groups = Array.isArray(job.groups) ? job.groups : [];
     const versions = Array.isArray(job.versions) ? job.versions.filter(Boolean) : [];
     const bounds = fbpResolveDelayBounds(job.protection, settings);
@@ -254,6 +432,8 @@
     if (groups.length >= 3 && job.comment && !fbpHasSpintax(job.comment)) {
       warnings.push('Identical first comment for all groups (no Spintax). Consider varying comment wording.');
     }
+
+    warnings.push(...fbpFindSimilarContentWarnings(job, history));
 
     const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
     const recentSet = new Set();
@@ -534,6 +714,13 @@
     extractGroupUrlsFromCsv: fbpExtractGroupUrlsFromCsv,
     friendlyReason: fbpFriendlyReason,
     findFailingGroups: fbpFindFailingGroups,
+    STRIKE_COOLDOWN_HOURS: FBP_STRIKE_COOLDOWN_HOURS,
+    formatDurationShort: fbpFormatDurationShort,
+    isActionBlockedReason: fbpIsActionBlockedReason,
+    getStrikeState: fbpGetStrikeState,
+    applyStrike: fbpApplyStrike,
+    textSimilarity: fbpTextSimilarity,
+    findSimilarContentWarnings: fbpFindSimilarContentWarnings,
     runPreFlight: fbpRunPreFlight,
     formatNextRunLabel: fbpFormatNextRunLabel,
     normalizeComments: fbpNormalizeComments,
