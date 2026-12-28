@@ -43,6 +43,10 @@ Removed obsolete files from `v1.0.0`: `popup.html`, `popup.js`, and 1x1 `icon.pn
 | **Image Spintax** (`OffscreenCanvas` crop/tone/noise/optional mirror/metadata strip) | Implemented (needs live FB pass) |
 | **Image Sets** (reusable named sets, random set rotation per group) | Implemented (needs live FB pass) |
 | Link-preview wait (`5s` on URL-only posts) & **`Aa` background styles** (`<=130` chars text-only) | Implemented (needs live FB pass) |
+| **Post/comment as Page or Profile** + direct Page feed posting | Implemented (needs live FB pass) |
+| **Buy & Sell** group detection/badges + listing wizard (`Item`/`Vehicle`/`Home`, 20-group cap, preview, `"in review"`) | Implemented (needs live FB pass) |
+| **Auto Share** (`Share original` / `Copy into new post`, scheduled re-share, 30m Page watcher rules) | Implemented (needs live FB pass) |
+| **Local MCP Connector** (`mcp-server/server.js`, HTTP `/mcp` + `--stdio`, pairing code + Bearer token, 30s polling, `Pending AI Draft` review card) | Implemented & E2E tested locally (needs live Chrome + AI client pass) |
 | **Background Window Safe Mode** (minimized/unfocused window, tab-scoped keep-alive, auto-close on finish/stop) | Implemented (needs live Chrome pass) |
 
 ## Verification Summary
@@ -56,7 +60,7 @@ Removed obsolete files from `v1.0.0`: `popup.html`, `popup.js`, and 1x1 `icon.pn
 ## Still Pending
 
 - Live test pass for: Phase 2 timed/photo comments & badge, Phase 3 media/Image Spintax/Sets/video/`Aa`, and Background Window Safe Mode.
-- Feature phases remaining (see [plan.md](file:///C:/Users/Grendy/Documents/fb-poster/plan.md)): Phase 4 (Page/Profile identity, Buy & Sell listings, Auto Share) and Phase 5 (optional Fast GraphQL mode, MCP connector).
+- Feature phases remaining (see [plan.md](file:///C:/Users/Grendy/Documents/fb-poster/plan.md)): Phase 5 remaining items (optional Fast GraphQL mode, strike cooldown/duplicate warning, optional hosted HTTPS/OAuth relay for web MCP clients).
 
 ## Load Unpacked
 

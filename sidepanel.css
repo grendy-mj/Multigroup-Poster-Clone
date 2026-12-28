@@ -749,9 +749,10 @@ select:focus-visible {
 
 .run-log-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 6px;
+  flex-wrap: wrap;
   padding: 4px 7px;
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.85);
@@ -770,7 +771,8 @@ select:focus-visible {
 .run-log-note {
   color: var(--ink-muted);
   font-size: 11px;
-  flex-shrink: 0;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .run-log-row.is-ok .run-log-note { color: var(--ok); }
@@ -1135,6 +1137,221 @@ select:focus-visible {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+}
+
+/* AI Assistant (Local MCP) */
+.ai-draft-banner {
+  padding: 10px 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+}
+
+.ai-draft-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.ai-draft-preview {
+  font-size: 12.5px;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 76px;
+  overflow: hidden;
+}
+
+.ai-draft-meta {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  margin-top: 4px;
+}
+
+.ai-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.ai-code-input {
+  text-transform: uppercase;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  letter-spacing: 0.12em;
+}
+
+/* Phase 4: run mode switcher, actor row, Buy & Sell, Auto Share, badges */
+.mode-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.mode-btn {
+  padding: 6px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mode-btn:hover {
+  color: var(--ink);
+}
+
+.mode-btn.is-active {
+  background: var(--bg);
+  color: var(--accent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.actor-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.actor-label {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.mode-card {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.mode-card .field-label:first-child {
+  margin-top: 0;
+}
+
+.mini-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.listing-preview {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--accent-border);
+  border-radius: 7px;
+  background: var(--bg);
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.meetup-group {
+  margin: 8px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.meetup-group legend {
+  margin-bottom: 4px;
+  padding: 0;
+}
+
+.meetup-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.check-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  font-size: 11px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.check-chip input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.share-mode-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.watch-box {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.btn-full-sm {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.watch-rules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 7px;
+}
+
+.watch-rule-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  font-size: 11.5px;
+}
+
+.group-badges-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+  max-height: 92px;
+  overflow-y: auto;
+}
+
+.group-type-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.group-type-chip.is-buy-sell {
+  border-color: #fde68a;
+  background: var(--warn-bg);
+  color: var(--warn);
 }
 
 .prot-option {

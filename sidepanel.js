@@ -24,6 +24,10 @@
   let imageSets = [];
   let selectedSetIds = [];
   let bgStyle = 'none';
+  let runType = 'post'; // 'post' | 'listing' | 'share'
+  let shareMode = 'original'; // 'original' | 'copy'
+  let groupMeta = {};
+  let savedPages = [];
   let draftComments = [{ id: FBP.genId('cmt'), text: '', image: null, delayMinutes: 0 }];
   let pendingCommentImgIdx = -1;
   let activeGroups = [];
@@ -54,6 +58,25 @@
     activeRunBar: $('active-run-bar'),
     activeRunLog: $('active-run-log'),
     groupsSummary: $('groups-summary'),
+    postAsName: $('post-as-name'),
+    savedPagesList: $('saved-pages-list'),
+    listingCard: $('listing-card'),
+    listingCategory: $('listing-category'),
+    listingPrice: $('listing-price'),
+    listingTitle: $('listing-title'),
+    listingCondition: $('listing-condition'),
+    listingLocation: $('listing-location'),
+    meetupPublic: $('meetup-public'),
+    meetupPickup: $('meetup-pickup'),
+    meetupDropoff: $('meetup-dropoff'),
+    listingPreview: $('listing-preview'),
+    listingLimitWarn: $('listing-limit-warn'),
+    shareCard: $('share-card'),
+    shareSourceUrl: $('share-source-url'),
+    watchPageUrl: $('watch-page-url'),
+    watchListSelect: $('watch-list-select'),
+    watchRulesList: $('watch-rules-list'),
+    groupBadgesList: $('group-badges-list'),
     composerHint: $('composer-hint'),
     versionBar: $('version-bar'),
     postText: $('post-text'),
@@ -121,6 +144,17 @@
     historyFilter: $('history-filter'),
     btnRemoveFailing: $('btn-remove-failing'),
     historyList: $('history-list'),
+    aiDraftBanner: $('ai-draft-banner'),
+    aiDraftCount: $('ai-draft-count'),
+    aiDraftPreview: $('ai-draft-preview'),
+    aiDraftMeta: $('ai-draft-meta'),
+    aiStatusBadge: $('ai-status-badge'),
+    aiStatusMeta: $('ai-status-meta'),
+    aiBridgeUrl: $('ai-bridge-url'),
+    aiPairCode: $('ai-pair-code'),
+    btnAiConnect: $('btn-ai-connect'),
+    btnAiSync: $('btn-ai-sync'),
+    btnAiDisconnect: $('btn-ai-disconnect'),
     historyEmpty: $('history-empty'),
     previewList: $('preview-list'),
   };
@@ -313,10 +347,185 @@
   }
 
   function updateGroupsValidation() {
+    const lines = String(els.groupsTextarea.value || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     const { valid, invalid } = FBP.parseGroupList(els.groupsTextarea.value);
-    els.groupsValidation.textContent = invalid.length
-      ? `${valid.length} valid, ${invalid.length} ignored (invalid URL)`
-      : `${valid.length} valid group${valid.length === 1 ? '' : 's'}`;
+    const pageUrls = invalid.filter((u) => FBP.isPageUrl(u));
+    const trulyInvalid = invalid.length - pageUrls.length;
+    const summaryParts = [`${valid.length} group${valid.length === 1 ? '' : 's'}`];
+    if (pageUrls.length) summaryParts.push(`${pageUrls.length} Page${pageUrls.length === 1 ? '' : 's'}`);
+    if (trulyInvalid) summaryParts.push(`${trulyInvalid} ignored`);
+    els.groupsValidation.textContent = lines.length ? summaryParts.join(', ') : '0 valid groups';
+    renderGroupBadges([...valid]);
+  }
+
+  function renderGroupBadges(urls) {
+    if (!urls.length) {
+      els.groupBadgesList.hidden = true;
+      els.groupBadgesList.innerHTML = '';
+      return;
+    }
+    els.groupBadgesList.hidden = false;
+    els.groupBadgesList.innerHTML = '';
+    urls.slice(0, 30).forEach((url) => {
+      const info = groupMeta[url];
+      const isBuySell = info?.type === 'buy_sell';
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'group-type-chip' + (isBuySell ? ' is-buy-sell' : '');
+      chip.title = 'Click to toggle Buy & Sell badge manually';
+      chip.textContent = `${FBP.groupLabel(url)}${isBuySell ? ' · Buy & Sell' : ''}`;
+      chip.addEventListener('click', async () => {
+        const meta = await FBP.get(FBP.STORAGE.groupMeta, {});
+        meta[url] = { type: isBuySell ? 'standard' : 'buy_sell', checkedAt: Date.now() };
+        groupMeta = meta;
+        await FBP.set(FBP.STORAGE.groupMeta, meta);
+        renderGroupBadges(urls);
+      });
+      els.groupBadgesList.appendChild(chip);
+    });
+  }
+
+  /* ---------- Phase 4: run modes, pages, listing preview, auto-share watcher ---------- */
+  function setRunTypeUI(nextType) {
+    runType = ['listing', 'share'].includes(nextType) ? nextType : 'post';
+    document.querySelectorAll('.mode-btn[data-run-type]').forEach((btn) => {
+      const active = btn.dataset.runType === runType;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-checked', String(active));
+    });
+    els.listingCard.hidden = runType !== 'listing';
+    els.shareCard.hidden = runType !== 'share';
+    if (runType === 'listing') {
+      els.postText.placeholder = 'Listing description (supports Spintax). Attach photos below.';
+      renderListingPreview();
+    } else if (runType === 'share') {
+      els.postText.placeholder = 'Optional caption to add when sharing (supports Spintax).';
+      renderWatchRules();
+    } else {
+      els.postText.placeholder = 'Write your group post here. Use {Option A|Option B} or the Spintax button to vary text per group.';
+    }
+  }
+
+  function setShareModeUI(nextMode) {
+    shareMode = nextMode === 'copy' ? 'copy' : 'original';
+    document.querySelectorAll('[data-share-mode]').forEach((btn) => {
+      const active = btn.dataset.shareMode === shareMode;
+      btn.classList.toggle('pill-btn-accent', active);
+      btn.setAttribute('aria-checked', String(active));
+    });
+  }
+
+  function renderSavedPages() {
+    els.savedPagesList.innerHTML = '';
+    savedPages.forEach((name) => {
+      const opt = document.createElement('option');
+      opt.value = name;
+      els.savedPagesList.appendChild(opt);
+    });
+  }
+
+  async function rememberActorName(name) {
+    const clean = String(name || '').trim();
+    if (!clean) return;
+    if (!savedPages.some((p) => p.toLowerCase() === clean.toLowerCase())) {
+      savedPages.push(clean);
+      if (savedPages.length > 15) savedPages.shift();
+      await FBP.set(FBP.STORAGE.pages, savedPages);
+      renderSavedPages();
+    }
+  }
+
+  function renderListingPreview() {
+    const title = els.listingTitle.value.trim();
+    const price = els.listingPrice.value.trim();
+    const cat = els.listingCategory.options[els.listingCategory.selectedIndex]?.text || 'Item';
+    if (title || price) {
+      els.listingPreview.hidden = false;
+      els.listingPreview.textContent = `Preview: ${cat} · ${title || '(no title)'} · ${price || '(no price)'}${els.listingLocation.value.trim() ? ` · ${els.listingLocation.value.trim()}` : ''}`;
+    } else {
+      els.listingPreview.hidden = true;
+    }
+    if (activeGroups.length > FBP.MAX_LISTING_GROUPS) {
+      els.listingLimitWarn.hidden = false;
+      els.listingLimitWarn.textContent = `Facebook limits Buy & Sell listings to ${FBP.MAX_LISTING_GROUPS} groups per run. First ${FBP.MAX_LISTING_GROUPS} will be used.`;
+    } else {
+      els.listingLimitWarn.hidden = true;
+    }
+  }
+
+  async function renderWatchRules() {
+    els.watchListSelect.innerHTML = '';
+    const emptyOpt = document.createElement('option');
+    emptyOpt.value = '';
+    emptyOpt.textContent = 'Select list...';
+    els.watchListSelect.appendChild(emptyOpt);
+    groupLists.forEach((l) => {
+      const opt = document.createElement('option');
+      opt.value = l.id;
+      opt.textContent = `${l.name} (${l.groups.length})`;
+      els.watchListSelect.appendChild(opt);
+    });
+
+    const rules = await FBP.get(FBP.STORAGE.autoShareRules, []);
+    els.watchRulesList.innerHTML = '';
+    rules.forEach((rule) => {
+      const row = document.createElement('div');
+      row.className = 'watch-rule-row';
+      const lbl = document.createElement('label');
+      lbl.className = 'inline-check compact-check';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = Boolean(rule.enabled);
+      cb.addEventListener('change', async () => {
+        const list = await FBP.get(FBP.STORAGE.autoShareRules, []);
+        const found = list.find((r) => r.id === rule.id);
+        if (found) found.enabled = cb.checked;
+        await FBP.set(FBP.STORAGE.autoShareRules, list);
+      });
+      const listName = groupLists.find((l) => l.id === rule.listId)?.name || 'Missing list';
+      const txt = document.createElement('span');
+      txt.textContent = `${rule.pageUrl.replace(/^https?:\/\/(www\.|web\.|m\.)?facebook\.com\//i, '')} → ${listName}`;
+      lbl.appendChild(cb);
+      lbl.appendChild(txt);
+
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'pill-btn btn-danger-outline';
+      del.textContent = '×';
+      del.setAttribute('aria-label', 'Delete auto-share rule');
+      del.addEventListener('click', async () => {
+        const list = await FBP.get(FBP.STORAGE.autoShareRules, []);
+        await FBP.set(FBP.STORAGE.autoShareRules, list.filter((r) => r.id !== rule.id));
+        renderWatchRules();
+      });
+      row.appendChild(lbl);
+      row.appendChild(del);
+      els.watchRulesList.appendChild(row);
+    });
+  }
+
+  async function addWatchRule() {
+    const pageUrl = FBP.normalizeFbUrl(els.watchPageUrl.value);
+    const listId = els.watchListSelect.value;
+    if (!pageUrl || !listId) {
+      showNotice('Enter a valid Facebook Page URL and choose a Setup List.', 'err');
+      return;
+    }
+    const rules = await FBP.get(FBP.STORAGE.autoShareRules, []);
+    rules.push({
+      id: FBP.genId('watch'),
+      pageUrl,
+      listId,
+      shareMode,
+      caption: els.postText.value.trim(),
+      enabled: true,
+      lastSeenPostUrl: '',
+      createdAt: Date.now(),
+    });
+    await FBP.set(FBP.STORAGE.autoShareRules, rules);
+    els.watchPageUrl.value = '';
+    await renderWatchRules();
+    showNotice('Saved Page auto-share rule (checks every 30 min while Chrome is open).', 'ok');
   }
 
   function renderListSelect() {
@@ -347,18 +556,20 @@
 
   async function saveGroupsFromModal() {
     const { valid, invalid } = FBP.parseGroupList(els.groupsTextarea.value);
-    if (!valid.length) {
-      showNotice('Enter at least one valid Facebook group URL.', 'err');
+    const pageUrls = invalid.map((u) => FBP.normalizeFbUrl(u)).filter((u) => u && FBP.isPageUrl(u));
+    const combined = Array.from(new Set([...valid, ...pageUrls]));
+    if (!combined.length) {
+      showNotice('Enter at least one valid Facebook group or Page URL.', 'err');
       return;
     }
     const name = els.listNameInput.value.trim();
     if (name) {
       const existing = groupLists.find((l) => l.name.toLowerCase() === name.toLowerCase());
       if (existing) {
-        existing.groups = valid;
+        existing.groups = combined;
         activeListId = existing.id;
       } else {
-        const created = { id: FBP.genId('list'), name, groups: valid };
+        const created = { id: FBP.genId('list'), name, groups: combined };
         groupLists.push(created);
         activeListId = created.id;
       }
@@ -367,18 +578,20 @@
     } else if (activeListId) {
       const selected = groupLists.find((l) => l.id === activeListId);
       if (selected) {
-        selected.groups = valid;
+        selected.groups = combined;
         await FBP.set(FBP.STORAGE.lists, groupLists);
       }
     }
-    activeGroups = valid;
-    await FBP.set(FBP.STORAGE.groups, valid);
+    activeGroups = combined;
+    await FBP.set(FBP.STORAGE.groups, combined);
     renderGroupsSummary();
+    renderListingPreview();
     closeModal('modal-groups');
+    const skipped = invalid.length - pageUrls.length;
     showNotice(
-      invalid.length
-        ? `Saved ${valid.length} group(s). Skipped ${invalid.length} invalid line(s).`
-        : `Saved ${valid.length} group(s).`,
+      skipped > 0
+        ? `Saved ${combined.length} target(s). Skipped ${skipped} invalid line(s).`
+        : `Saved ${combined.length} target(s).`,
       'ok'
     );
   }
@@ -1106,20 +1319,66 @@
   function buildJobPayload() {
     syncActiveVersionFromInput();
     const cleanVersions = versions.map((v) => v.trim()).filter(Boolean);
-    if (!cleanVersions.length && !draftImages.length && !selectedSetIds.length) {
+    const postAsName = els.postAsName.value.trim();
+    if (postAsName) rememberActorName(postAsName);
+
+    if (!activeGroups.length) {
+      showNotice('Add at least one Facebook group or Page first.', 'err');
+      return null;
+    }
+
+    let listing = null;
+    let shareSourceUrl = null;
+    if (runType === 'listing') {
+      const title = els.listingTitle.value.trim();
+      const price = els.listingPrice.value.trim();
+      if (!title || !price) {
+        showNotice('Enter a listing title and price for Buy & Sell mode.', 'err');
+        return null;
+      }
+      if (!draftImages.length && !selectedSetIds.length) {
+        showNotice('Add at least one photo (or select an Image Set) for Buy & Sell listings.', 'err');
+        return null;
+      }
+      const meetupPrefs = [];
+      if (els.meetupPublic?.checked) meetupPrefs.push('public');
+      if (els.meetupPickup?.checked) meetupPrefs.push('pickup');
+      if (els.meetupDropoff?.checked) meetupPrefs.push('dropoff');
+      listing = {
+        category: els.listingCategory.value || 'item',
+        title,
+        price,
+        condition: els.listingCondition.value || 'New',
+        location: els.listingLocation.value.trim(),
+        meetupPrefs: meetupPrefs.length ? meetupPrefs : ['public'],
+        description: cleanVersions[0] || '',
+      };
+    } else if (runType === 'share') {
+      shareSourceUrl = FBP.normalizeFbUrl(els.shareSourceUrl.value);
+      if (!shareSourceUrl) {
+        showNotice('Enter a valid Facebook post URL to share.', 'err');
+        return null;
+      }
+    } else if (!cleanVersions.length && !draftImages.length && !selectedSetIds.length) {
       showNotice('Write post text, attach media, or select an Image Set before publishing or scheduling.', 'err');
       return null;
     }
-    if (!activeGroups.length) {
-      showNotice('Add at least one Facebook group first.', 'err');
-      return null;
-    }
+
     const cleanComments = getCleanDraftComments();
     const activeSets = imageSets.filter((s) => selectedSetIds.includes(s.id));
+    const targetGroups = runType === 'listing'
+      ? activeGroups.slice(0, FBP.MAX_LISTING_GROUPS)
+      : [...activeGroups];
+
     return {
       id: FBP.genId('post'),
-      versions: cleanVersions,
-      text: cleanVersions[0] || '',
+      runType,
+      postAsName,
+      listing,
+      shareSourceUrl,
+      shareMode,
+      versions: cleanVersions.length ? cleanVersions : [''],
+      text: cleanVersions[0] || (listing ? `${listing.title} - ${listing.price}` : shareSourceUrl || ''),
       images: draftImages.map((i) => ({ ...i })),
       imageSets: activeSets,
       imageMode,
@@ -1128,7 +1387,7 @@
       bgStyle,
       comments: cleanComments,
       comment: cleanComments.find((c) => c.delayMinutes === 0)?.text || '',
-      groups: [...activeGroups],
+      groups: targetGroups,
       protection,
       customMinSec: Number(settingsCache.customMinSec) || 30,
       customMaxSec: Number(settingsCache.customMaxSec) || 120,
@@ -1544,10 +1803,150 @@
     URL.revokeObjectURL(url);
   }
 
+  /* ---------- AI assistant (local MCP) ---------- */
+  async function renderAiBridgeStatus() {
+    const bridge = await FBP.get(FBP.STORAGE.aiBridge, null);
+    const connected = Boolean(bridge?.token && bridge?.url);
+    els.aiBridgeUrl.value = bridge?.url || 'http://127.0.0.1:4789';
+    els.btnAiSync.disabled = !connected;
+    els.btnAiDisconnect.disabled = !connected;
+    els.btnAiConnect.textContent = connected ? 'Reconnect' : 'Connect';
+
+    if (connected && !bridge?.error) {
+      els.aiStatusBadge.className = 'status-badge status-ok';
+      els.aiStatusBadge.textContent = 'Connected';
+      els.aiStatusMeta.textContent = bridge.lastSyncAt
+        ? `Last synced ${new Date(bridge.lastSyncAt).toLocaleTimeString()} · polling every 30s`
+        : 'Paired · syncing with local MCP bridge...';
+    } else if (connected && bridge?.error) {
+      els.aiStatusBadge.className = 'status-badge status-pending-approval';
+      els.aiStatusBadge.textContent = 'Offline';
+      els.aiStatusMeta.textContent = bridge.error;
+    } else {
+      els.aiStatusBadge.className = 'status-badge status-failed';
+      els.aiStatusBadge.textContent = 'Disconnected';
+      els.aiStatusMeta.textContent = bridge?.error || 'Start the bridge: node mcp-server/server.js';
+    }
+  }
+
+  async function renderAiDraftBanner() {
+    const drafts = await FBP.get(FBP.STORAGE.aiDrafts, []);
+    if (!drafts.length) {
+      els.aiDraftBanner.hidden = true;
+      return;
+    }
+    const first = drafts[0];
+    els.aiDraftBanner.hidden = false;
+    els.aiDraftCount.textContent = `${drafts.length}`;
+    const preview = String(first.versions?.[0] || '').trim();
+    els.aiDraftPreview.textContent = preview.slice(0, 140) + (preview.length > 140 ? '...' : '');
+    const meta = [];
+    if (first.listName) meta.push(`List: ${first.listName}`);
+    if (first.versions?.length > 1) meta.push(`${first.versions.length} versions`);
+    if (first.comments?.length) meta.push(`${first.comments.length} comment(s)`);
+    if (first.bgStyle && first.bgStyle !== 'none') meta.push(`bg: ${first.bgStyle}`);
+    els.aiDraftMeta.textContent = meta.join(' · ') || 'Review before publishing';
+  }
+
+  async function loadFirstAiDraft() {
+    const drafts = await FBP.get(FBP.STORAGE.aiDrafts, []);
+    if (!drafts.length) return;
+    const draft = drafts.shift();
+    await FBP.set(FBP.STORAGE.aiDrafts, drafts);
+
+    versions = Array.isArray(draft.versions) && draft.versions.length ? [...draft.versions] : [''];
+    activeVersionIdx = 0;
+    els.postText.value = versions[0];
+    renderVersions();
+
+    if (draft.listId) {
+      const found = groupLists.find((l) => l.id === draft.listId);
+      if (found) {
+        activeListId = found.id;
+        activeGroups = [...(found.groups || [])];
+        await FBP.set(FBP.STORAGE.activeListId, activeListId);
+        await FBP.set(FBP.STORAGE.groups, activeGroups);
+        renderGroupsSummary();
+      }
+    }
+
+    if (Array.isArray(draft.comments) && draft.comments.length) {
+      draftComments = FBP.normalizeComments(draft.comments);
+      renderDraftComments();
+      els.commentBody.hidden = false;
+      els.btnToggleComment.setAttribute('aria-expanded', 'true');
+      els.commentPlus.textContent = '−';
+    }
+
+    if (draft.bgStyle) {
+      bgStyle = draft.bgStyle;
+      renderBgStyleButton();
+    }
+
+    await renderAiDraftBanner();
+    showNotice('AI draft loaded into composer. Review it and click Publish Now or Set Schedule.', 'ok');
+  }
+
+  async function dismissFirstAiDraft() {
+    const drafts = await FBP.get(FBP.STORAGE.aiDrafts, []);
+    if (!drafts.length) return;
+    drafts.shift();
+    await FBP.set(FBP.STORAGE.aiDrafts, drafts);
+    await renderAiDraftBanner();
+    showNotice('AI draft dismissed.');
+  }
+
   /* ---------- event wiring ---------- */
   function bindEvents() {
     els.tabContent.addEventListener('click', () => switchTab('content'));
     els.tabQueue.addEventListener('click', () => switchTab('queue'));
+
+    $('btn-ai').addEventListener('click', async () => {
+      await renderAiBridgeStatus();
+      openModal('modal-ai');
+    });
+    $('btn-load-ai-draft').addEventListener('click', loadFirstAiDraft);
+    $('btn-dismiss-ai-draft').addEventListener('click', dismissFirstAiDraft);
+    els.btnAiConnect.addEventListener('click', async () => {
+      const url = els.aiBridgeUrl.value.trim() || 'http://127.0.0.1:4789';
+      const code = els.aiPairCode.value.trim().toUpperCase();
+      if (!code) {
+        showNotice('Enter the 6-character pairing code printed by mcp-server.', 'err');
+        return;
+      }
+      els.btnAiConnect.disabled = true;
+      try {
+        const res = await chrome.runtime.sendMessage({ type: 'AI_PAIR', url, code });
+        if (!res?.ok) showNotice(res?.error || 'Pairing failed.', 'err');
+        else {
+          els.aiPairCode.value = '';
+          showNotice('Connected to local MCP bridge.', 'ok');
+        }
+      } catch (err) {
+        showNotice(err?.message || 'Could not reach background worker.', 'err');
+      } finally {
+        els.btnAiConnect.disabled = false;
+        await renderAiBridgeStatus();
+      }
+    });
+    els.btnAiSync.addEventListener('click', async () => {
+      try {
+        const res = await chrome.runtime.sendMessage({ type: 'AI_SYNC_NOW' });
+        if (!res?.ok) showNotice(res?.error || 'Sync failed.', 'err');
+        else showNotice(res.draftsAdded ? `Synced! ${res.draftsAdded} new AI draft(s) ready.` : 'Synced with local MCP bridge.', 'ok');
+      } catch (err) {
+        showNotice(err?.message || 'Sync error.', 'err');
+      }
+      await renderAiBridgeStatus();
+      await renderAiDraftBanner();
+    });
+    els.btnAiDisconnect.addEventListener('click', async () => {
+      try {
+        await chrome.runtime.sendMessage({ type: 'AI_UNPAIR' });
+      } catch {}
+      await renderAiBridgeStatus();
+      showNotice('Disconnected from local MCP bridge.');
+    });
 
     $('btn-history').addEventListener('click', async () => {
       await renderHistory();
@@ -1558,6 +1957,18 @@
 
     $('btn-add-groups').addEventListener('click', () => openGroupsModal(false));
     $('btn-setup-list').addEventListener('click', () => openGroupsModal(true));
+    document.querySelectorAll('.mode-btn[data-run-type]').forEach((btn) => {
+      btn.addEventListener('click', () => setRunTypeUI(btn.dataset.runType));
+    });
+    document.querySelectorAll('[data-share-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => setShareModeUI(btn.dataset.shareMode));
+    });
+    els.listingTitle.addEventListener('input', renderListingPreview);
+    els.listingPrice.addEventListener('input', renderListingPreview);
+    els.listingLocation.addEventListener('input', renderListingPreview);
+    els.listingCategory.addEventListener('change', renderListingPreview);
+    $('btn-add-watch').addEventListener('click', addWatchRule);
+
     $('btn-save-groups').addEventListener('click', saveGroupsFromModal);
     $('btn-scan-groups').addEventListener('click', scanOpenFacebookTab);
     $('btn-import-csv').addEventListener('click', () => els.csvImportInput.click());
@@ -1827,6 +2238,12 @@
         renderDailyMeta();
       }
       if (changes[FBP.STORAGE.dailyCount]) renderDailyMeta();
+      if (changes[FBP.STORAGE.groupMeta]) {
+        groupMeta = changes[FBP.STORAGE.groupMeta].newValue || {};
+        if (openModalId === 'modal-groups') updateGroupsValidation();
+      }
+      if (changes[FBP.STORAGE.aiDrafts]) renderAiDraftBanner();
+      if (changes[FBP.STORAGE.aiBridge] && openModalId === 'modal-ai') renderAiBridgeStatus();
       if (changes[FBP.STORAGE.history] && openModalId === 'modal-history') renderHistory();
     });
   }
@@ -1839,17 +2256,21 @@
     settingsCache = { ...FBP.DEFAULT_SETTINGS, ...(await FBP.get(FBP.STORAGE.settings, {})) };
     protection = FBP.PROTECTION[settingsCache.protection] ? settingsCache.protection : 'balanced';
     groupLists = await FBP.get(FBP.STORAGE.lists, []);
+    groupMeta = await FBP.get(FBP.STORAGE.groupMeta, {});
+    savedPages = await FBP.get(FBP.STORAGE.pages, []);
     imageSets = await FBP.get(FBP.STORAGE.imageSets, []);
     activeListId = await FBP.get(FBP.STORAGE.activeListId, '');
     activeGroups = await FBP.get(FBP.STORAGE.groups, []);
 
     renderProtection();
     renderGroupsSummary();
+    renderSavedPages();
     renderDraftComments();
     renderBgStyleButton();
     await renderDailyMeta();
     await renderQueue();
     await renderActiveRun();
+    await renderAiDraftBanner();
   }
 
   init();

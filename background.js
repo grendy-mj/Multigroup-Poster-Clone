@@ -6,6 +6,8 @@ importScripts('shared.js');
 const ALARM_PREFIX = 'fbp-post-';
 const WAKE_PREFIX = 'fbp-wake-';
 const CMT_PREFIX = 'fbp-cmt-';
+const AI_POLL_ALARM = 'fbp-ai-poll';
+const SHARE_WATCH_ALARM = 'fbp-share-watch';
 const KEEP_AWAKE_WINDOW_MS = 60 * 60 * 1000; // 1 hour before scheduled run
 
 // Open the side panel when clicking the extension toolbar icon.
@@ -18,12 +20,15 @@ chrome.runtime.onInstalled.addListener(async () => {
   const arrayKeys = [
     FBP.STORAGE.groups,
     FBP.STORAGE.lists,
+    FBP.STORAGE.pages,
     FBP.STORAGE.posts,
     FBP.STORAGE.history,
     FBP.STORAGE.commentQueue,
+    FBP.STORAGE.autoShareRules,
     FBP.STORAGE.templates,
     FBP.STORAGE.wordSets,
     FBP.STORAGE.imageSets,
+    FBP.STORAGE.aiDrafts,
   ];
   const raw = await chrome.storage.local.get(arrayKeys);
   const fixes = {};
@@ -142,6 +147,7 @@ async function syncAlarms() {
   }
 
   for (const alarm of alarms) {
+    if (alarm.name === AI_POLL_ALARM || alarm.name === SHARE_WATCH_ALARM) continue;
     if (
       (alarm.name.startsWith(ALARM_PREFIX) ||
         alarm.name.startsWith(WAKE_PREFIX) ||
@@ -150,6 +156,29 @@ async function syncAlarms() {
     ) {
       await chrome.alarms.clear(alarm.name);
     }
+  }
+
+  // Keep Page auto-share watcher alarm active only when at least one rule is enabled.
+  const watchRules = await FBP.get(FBP.STORAGE.autoShareRules, []);
+  const hasEnabledWatch = watchRules.some((r) => r && r.enabled && r.pageUrl && r.listId);
+  const existingWatchAlarm = alarms.find((a) => a.name === SHARE_WATCH_ALARM);
+  if (hasEnabledWatch) {
+    if (!existingWatchAlarm) {
+      await chrome.alarms.create(SHARE_WATCH_ALARM, { periodInMinutes: 30 });
+    }
+  } else if (existingWatchAlarm) {
+    await chrome.alarms.clear(SHARE_WATCH_ALARM);
+  }
+
+  // Keep 30s AI bridge poll alarm active only while paired.
+  const bridge = await FBP.get(FBP.STORAGE.aiBridge, null);
+  const existingAiAlarm = alarms.find((a) => a.name === AI_POLL_ALARM);
+  if (bridge?.token && bridge?.url) {
+    if (!existingAiAlarm) {
+      await chrome.alarms.create(AI_POLL_ALARM, { periodInMinutes: 0.5 });
+    }
+  } else if (existingAiAlarm) {
+    await chrome.alarms.clear(AI_POLL_ALARM);
   }
 
   if (mutated) {
@@ -162,7 +191,7 @@ async function syncAlarms() {
 // Re-sync alarms, badge, and keep-awake whenever posts, comment queue, or active run change.
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local') return;
-  if (changes[FBP.STORAGE.posts] || changes[FBP.STORAGE.commentQueue]) {
+  if (changes[FBP.STORAGE.posts] || changes[FBP.STORAGE.commentQueue] || changes[FBP.STORAGE.autoShareRules]) {
     syncAlarms().catch((err) => console.warn('FB Poster: syncAlarms error:', err));
   } else if (changes[FBP.STORAGE.pending]) {
     updateKeepAwakeState().catch(() => {});
@@ -281,9 +310,18 @@ chrome.windows.onRemoved.addListener(async (closedWindowId) => {
 });
 
 async function startRunFromJob(job, preferredTabId) {
-  const groups = (Array.isArray(job.groups) ? job.groups : [])
-    .map((g) => FBP.normalizeGroupUrl(g))
+  const runType = ['listing', 'share'].includes(job.runType) ? job.runType : 'post';
+  const allowPageTargets = runType === 'post';
+
+  const rawTargets = Array.isArray(job.groups) ? job.groups : [];
+  let groups = rawTargets
+    .map((g) => FBP.normalizeGroupUrl(g) || (allowPageTargets ? FBP.normalizeFbUrl(g) : null))
     .filter(Boolean);
+
+  if (runType === 'listing' && groups.length > FBP.MAX_LISTING_GROUPS) {
+    groups = groups.slice(0, FBP.MAX_LISTING_GROUPS);
+  }
+
   const versions = (Array.isArray(job.versions) && job.versions.length
     ? job.versions
     : [job.text || '']
@@ -303,8 +341,17 @@ async function startRunFromJob(job, preferredTabId) {
     }))
     .filter((set) => set.items.length > 0);
 
-  if (!groups.length || (!versions.length && !images.length && !selectedImageSets.length)) {
-    return { ok: false, error: 'Add post text, media, or an Image Set, plus at least one valid Facebook group URL.' };
+  if (!groups.length) {
+    return { ok: false, error: 'Add at least one valid Facebook group or Page URL.' };
+  }
+  if (runType === 'post' && !versions.length && !images.length && !selectedImageSets.length) {
+    return { ok: false, error: 'Add post text, media, or an Image Set.' };
+  }
+  if (runType === 'listing' && (!job.listing?.title || !job.listing?.price)) {
+    return { ok: false, error: 'Listing title and price are required for Buy & Sell listings.' };
+  }
+  if (runType === 'share' && !FBP.normalizeFbUrl(job.shareSourceUrl)) {
+    return { ok: false, error: 'Enter a valid Facebook post URL to share.' };
   }
 
   const settings = {
@@ -329,9 +376,13 @@ async function startRunFromJob(job, preferredTabId) {
   let createdNewTab = false;
   let targetOrigin = null;
 
+  const initialOpenUrl = runType === 'share'
+    ? (FBP.normalizeFbUrl(job.shareSourceUrl) || orderedGroups[0])
+    : orderedGroups[0];
+
   if (!targetTabId) {
     if (useBgWindow) {
-      const opened = await openBackgroundRunnerWindow(orderedGroups[0]);
+      const opened = await openBackgroundRunnerWindow(initialOpenUrl);
       targetTabId = opened.tabId;
       runnerWindowId = opened.windowId ?? null;
       ownsWindow = opened.ownsWindow !== false && typeof runnerWindowId === 'number';
@@ -343,7 +394,7 @@ async function startRunFromJob(job, preferredTabId) {
         targetTabId = activeFb.id;
         try { targetOrigin = new URL(activeFb.url).origin; } catch {}
       } else {
-        const created = await chrome.tabs.create({ url: orderedGroups[0], active: true });
+        const created = await chrome.tabs.create({ url: initialOpenUrl, active: true });
         targetTabId = created.id;
         createdNewTab = true;
       }
@@ -363,6 +414,12 @@ async function startRunFromJob(job, preferredTabId) {
 
   const run = {
     runId: job.id || FBP.genId('run'),
+    runType,
+    postAsName: String(job.postAsName || '').trim(),
+    listing: runType === 'listing' ? job.listing : null,
+    shareSourceUrl: runType === 'share' ? FBP.normalizeFbUrl(job.shareSourceUrl) : null,
+    shareMode: job.shareMode === 'copy' ? 'copy' : 'original',
+    copiedPostCache: null,
     tabId: targetTabId,
     windowId: runnerWindowId,
     ownsWindow,
@@ -536,7 +593,156 @@ async function dispatchQueuedComment(itemId) {
   }
 }
 
+async function buildAiSnapshot() {
+  const [lists, templates, imageSets, posts, commentQueue, pending, daily, settings] = await Promise.all([
+    FBP.get(FBP.STORAGE.lists, []),
+    FBP.get(FBP.STORAGE.templates, []),
+    FBP.get(FBP.STORAGE.imageSets, []),
+    FBP.get(FBP.STORAGE.posts, []),
+    FBP.get(FBP.STORAGE.commentQueue, []),
+    FBP.get(FBP.STORAGE.pending, null),
+    FBP.get(FBP.STORAGE.dailyCount, { date: '', count: 0 }),
+    FBP.get(FBP.STORAGE.settings, FBP.DEFAULT_SETTINGS),
+  ]);
+  const today = FBP.todayKey();
+  return {
+    groupLists: lists.map((l) => ({ id: l.id, name: l.name, count: (l.groups || []).length })),
+    templates: templates.map((t) => ({ id: t.id, name: t.name, versionCount: (t.versions || []).length })),
+    imageSets: imageSets.map((s) => ({ id: s.id, name: s.name, count: (s.items || []).length })),
+    schedules: posts.slice(-20).map((p) => ({
+      id: p.id,
+      status: p.status,
+      runAt: p.runAt,
+      repeat: p.repeat || 'none',
+      groupCount: (p.groups || []).length,
+      preview: String(p.versions?.[0] || p.text || '').slice(0, 60),
+    })),
+    dailyCount: daily?.date === today ? Number(daily.count) || 0 : 0,
+    dailyLimit: Number(settings?.dailyLimit) || 25,
+    activeRun: pending && pending.status === 'running'
+      ? { done: pending.index || 0, total: (pending.groups || []).length, message: pending.message || '' }
+      : null,
+    waitingComments: commentQueue.filter((c) => c && (c.status === 'waiting' || c.status === 'running')).length,
+  };
+}
+
+async function aiBridgeFetch(url, token, path, options) {
+  const cleanBase = String(url || '').replace(/\/+$/, '');
+  const headers = { 'Content-Type': 'application/json', ...(options?.headers || {}) };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`${cleanBase}${path}`, { ...options, headers });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+async function aiSyncAndPoll() {
+  const bridge = await FBP.get(FBP.STORAGE.aiBridge, null);
+  if (!bridge?.token || !bridge?.url) return { ok: false, error: 'Not paired' };
+
+  try {
+    const snapshot = await buildAiSnapshot();
+    const syncRes = await aiBridgeFetch(bridge.url, bridge.token, '/ext/sync', {
+      method: 'POST',
+      body: JSON.stringify(snapshot),
+    });
+    if (syncRes.status === 401) {
+      await FBP.set(FBP.STORAGE.aiBridge, { ...bridge, token: null, error: 'Pairing expired or unpaired' });
+      await chrome.alarms.clear(AI_POLL_ALARM);
+      return { ok: false, error: 'Unauthorized' };
+    }
+
+    const jobsRes = await aiBridgeFetch(bridge.url, bridge.token, '/ext/jobs', { method: 'GET' });
+    const jobs = Array.isArray(jobsRes.data?.jobs) ? jobsRes.data.jobs : [];
+    let draftsAdded = 0;
+
+    if (jobs.length) {
+      const lists = await FBP.get(FBP.STORAGE.lists, []);
+      const drafts = await FBP.get(FBP.STORAGE.aiDrafts, []);
+      for (const job of jobs) {
+        if (job.type === 'create_draft' && job.payload) {
+          const p = job.payload;
+          const matchedList = lists.find((l) =>
+            (p.listId && l.id === p.listId) ||
+            (p.listName && String(l.name || '').toLowerCase() === String(p.listName).toLowerCase())
+          );
+          const draft = {
+            id: FBP.genId('draft'),
+            jobId: job.id,
+            versions: Array.isArray(p.versions) && p.versions.length ? p.versions : [''],
+            listId: matchedList?.id || '',
+            listName: matchedList?.name || p.listName || '',
+            comments: FBP.normalizeComments(p.comments),
+            bgStyle: p.bgStyle || 'none',
+            scheduleAt: p.scheduleAt || null,
+            createdAt: Date.now(),
+          };
+          drafts.push(draft);
+          draftsAdded++;
+          await aiBridgeFetch(bridge.url, bridge.token, `/ext/jobs/${encodeURIComponent(job.id)}/result`, {
+            method: 'POST',
+            body: JSON.stringify({
+              ok: true,
+              draftId: draft.id,
+              message: matchedList
+                ? `Draft queued for review (list: ${matchedList.name})`
+                : 'Draft queued for review (select a group list in Chrome)',
+            }),
+          });
+        } else {
+          await aiBridgeFetch(bridge.url, bridge.token, `/ext/jobs/${encodeURIComponent(job.id)}/result`, {
+            method: 'POST',
+            body: JSON.stringify({ ok: false, message: `Unsupported job type: ${job.type}` }),
+          });
+        }
+      }
+      await FBP.set(FBP.STORAGE.aiDrafts, drafts);
+    }
+
+    await FBP.set(FBP.STORAGE.aiBridge, {
+      ...bridge,
+      lastSyncAt: Date.now(),
+      error: '',
+    });
+    return { ok: true, draftsAdded };
+  } catch (err) {
+    const msg = err?.message || 'Could not reach local MCP bridge';
+    await FBP.set(FBP.STORAGE.aiBridge, { ...bridge, error: msg });
+    return { ok: false, error: msg };
+  }
+}
+
+async function runPageShareWatcher() {
+  const pending = await FBP.get(FBP.STORAGE.pending, null);
+  const activeWatch = await FBP.get(FBP.STORAGE.activeWatch, null);
+  if ((pending && pending.status === 'running') || (activeWatch && activeWatch.status === 'running')) return;
+
+  const rules = (await FBP.get(FBP.STORAGE.autoShareRules, [])).filter((r) => r && r.enabled && r.pageUrl && r.listId);
+  if (!rules.length) return;
+  const rule = rules[0];
+  const opened = await openBackgroundRunnerWindow(rule.pageUrl);
+  await FBP.set(FBP.STORAGE.activeWatch, {
+    ruleId: rule.id,
+    pageUrl: rule.pageUrl,
+    listId: rule.listId,
+    shareMode: rule.shareMode === 'copy' ? 'copy' : 'original',
+    lastSeenPostUrl: rule.lastSeenPostUrl || '',
+    tabId: opened.tabId,
+    windowId: opened.windowId,
+    ownsWindow: opened.ownsWindow !== false,
+    status: 'running',
+    startedAt: Date.now(),
+  });
+}
+
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === SHARE_WATCH_ALARM) {
+    await runPageShareWatcher();
+    return;
+  }
+  if (alarm.name === AI_POLL_ALARM) {
+    await aiSyncAndPoll();
+    return;
+  }
   if (alarm.name.startsWith(WAKE_PREFIX)) {
     await updateKeepAwakeState();
     return;
@@ -641,6 +847,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     (async () => {
       const pending = await FBP.get(FBP.STORAGE.pending, null);
       const activeComment = await FBP.get(FBP.STORAGE.activeComment, null);
+      const activeWatch = await FBP.get(FBP.STORAGE.activeWatch, null);
       const shouldResume = Boolean(
         pending &&
         pending.status === 'running' &&
@@ -652,12 +859,68 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         activeComment.status === 'running' &&
         (activeComment.tabId === sender.tab.id || !activeComment.tabId)
       );
+      const shouldRunWatch = Boolean(
+        !shouldResume &&
+        !shouldRunComment &&
+        activeWatch &&
+        activeWatch.status === 'running' &&
+        activeWatch.tabId === sender.tab.id
+      );
       sendResponse({
         ok: true,
         shouldResume,
         shouldRunComment,
+        shouldRunWatch,
         runId: pending?.runId || null,
       });
+    })();
+    return true;
+  }
+
+  if (msg.type === 'GROUP_TYPE_DETECTED') {
+    (async () => {
+      const norm = FBP.normalizeGroupUrl(msg.groupUrl);
+      if (norm && (msg.groupType === 'buy_sell' || msg.groupType === 'standard')) {
+        const meta = await FBP.get(FBP.STORAGE.groupMeta, {});
+        meta[norm] = { type: msg.groupType, checkedAt: Date.now() };
+        await FBP.set(FBP.STORAGE.groupMeta, meta);
+      }
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (msg.type === 'WATCH_RESULT') {
+    (async () => {
+      const watch = await FBP.get(FBP.STORAGE.activeWatch, null);
+      await FBP.set(FBP.STORAGE.activeWatch, null);
+      if (watch?.ownsWindow && watch.windowId) scheduleCloseWindow(watch.windowId, 1500);
+      if (watch && msg.latestPostUrl) {
+        const rules = await FBP.get(FBP.STORAGE.autoShareRules, []);
+        const rule = rules.find((r) => r.id === watch.ruleId);
+        if (rule) {
+          const isNew = rule.lastSeenPostUrl && rule.lastSeenPostUrl !== msg.latestPostUrl;
+          rule.lastSeenPostUrl = msg.latestPostUrl;
+          rule.lastCheckedAt = Date.now();
+          await FBP.set(FBP.STORAGE.autoShareRules, rules);
+          if (isNew) {
+            const lists = await FBP.get(FBP.STORAGE.lists, []);
+            const targetList = lists.find((l) => l.id === rule.listId);
+            if (targetList?.groups?.length) {
+              await startRunFromJob({
+                id: FBP.genId('share'),
+                runType: 'share',
+                shareSourceUrl: msg.latestPostUrl,
+                shareMode: rule.shareMode || 'original',
+                groups: targetList.groups,
+                text: rule.caption || '',
+                protection: 'balanced',
+              });
+            }
+          }
+        }
+      }
+      sendResponse({ ok: true });
     })();
     return true;
   }
@@ -673,6 +936,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             runId: item.runId || '',
             postUrl: item.postUrl,
             groupUrl: item.groupUrl,
+            postAsName: item.postAsName || '',
             text: String(item.text || '').trim(),
             image: item.image || null,
             dueAt: Number(item.dueAt) || Date.now() + 60000,
@@ -737,6 +1001,61 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     chrome.runtime.openOptionsPage();
     sendResponse({ ok: true });
     return;
+  }
+
+  if (msg.type === 'AI_PAIR') {
+    (async () => {
+      try {
+        const url = String(msg.url || 'http://127.0.0.1:4789').trim().replace(/\/+$/, '');
+        const code = String(msg.code || '').trim().toUpperCase();
+        if (!/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(url)) {
+          sendResponse({ ok: false, error: 'Local bridge URL must be http://127.0.0.1:<port> or http://localhost:<port>.' });
+          return;
+        }
+        const pairRes = await aiBridgeFetch(url, null, '/ext/pair', {
+          method: 'POST',
+          body: JSON.stringify({ code }),
+        });
+        if (!pairRes.ok || !pairRes.data?.token) {
+          sendResponse({ ok: false, error: pairRes.data?.error || 'Pairing failed.' });
+          return;
+        }
+        await FBP.set(FBP.STORAGE.aiBridge, {
+          url,
+          token: pairRes.data.token,
+          pairedAt: pairRes.data.pairedAt || Date.now(),
+          lastSyncAt: null,
+          error: '',
+        });
+        await chrome.alarms.create(AI_POLL_ALARM, { periodInMinutes: 0.5 });
+        await aiSyncAndPoll();
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || 'Could not reach bridge server.' });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.type === 'AI_UNPAIR') {
+    (async () => {
+      const bridge = await FBP.get(FBP.STORAGE.aiBridge, null);
+      if (bridge?.token && bridge?.url) {
+        await aiBridgeFetch(bridge.url, bridge.token, '/ext/unpair', { method: 'POST' }).catch(() => {});
+      }
+      await chrome.alarms.clear(AI_POLL_ALARM);
+      await FBP.set(FBP.STORAGE.aiBridge, null);
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (msg.type === 'AI_SYNC_NOW') {
+    (async () => {
+      const res = await aiSyncAndPoll();
+      sendResponse(res);
+    })();
+    return true;
   }
 
   if (msg.type === 'MARK_JOB_DONE') {

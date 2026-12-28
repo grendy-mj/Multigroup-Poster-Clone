@@ -14,6 +14,9 @@
       '[aria-label*="Write something" i]',
       '[aria-label*="Create a public post" i]',
       '[aria-label*="Start a discussion" i]',
+      '[aria-label*="Tulis sesuatu" i]',
+      '[aria-label*="Buat postingan publik" i]',
+      '[aria-label*="Mulai diskusi" i]',
     ],
     dialogComposer: [
       'div[role="dialog"] div[role="textbox"][contenteditable="true"]',
@@ -24,11 +27,19 @@
       'div[role="textbox"][contenteditable="true"][data-lexical-editor="true"]',
       'div[role="textbox"][contenteditable="true"]',
     ],
+    // Relative to the composer dialog scope (do NOT prefix with div[role="dialog"]).
     postButtonLabels: [
-      'div[role="dialog"] div[role="button"][aria-label="Post"]',
-      'div[role="dialog"] div[role="button"][aria-label="Publish"]',
-      'div[role="dialog"] div[role="button"][aria-label="Poster"]',
-      'div[role="dialog"] button[type="submit"]',
+      'div[role="button"][aria-label="Post" i]',
+      'div[role="button"][aria-label="Publish" i]',
+      'div[role="button"][aria-label="Poster" i]',
+      'div[role="button"][aria-label="Submit" i]',
+      'div[role="button"][aria-label="Submit post" i]',
+      'div[role="button"][aria-label="Posting" i]',
+      'div[role="button"][aria-label="Kirim" i]',
+      'div[role="button"][aria-label="Kirim postingan" i]',
+      'div[role="button"][aria-label="Terbitkan" i]',
+      'div[role="button"][aria-label="Publikasikan" i]',
+      'button[type="submit"]',
     ],
     groupLink: 'a[href*="/groups/"]',
   };
@@ -187,6 +198,10 @@
       'create a public post',
       'start a discussion',
       "what's on your mind",
+      'tulis sesuatu',
+      'buat postingan publik',
+      'mulai diskusi',
+      'apa yang anda pikirkan',
     ];
     const buttons = document.querySelectorAll('div[role="button"]');
     for (const btn of buttons) {
@@ -312,19 +327,62 @@
     return composerHasText(el);
   }
 
+  const POST_BUTTON_TEXTS = new Set([
+    'post',
+    'publish',
+    'poster',
+    'submit',
+    'submit post',
+    'posting',
+    'kirim',
+    'kirim postingan',
+    'terbitkan',
+    'publikasikan',
+  ]);
+
+  function getComposerScope(composerEl) {
+    const ownDialog = composerEl?.closest('div[role="dialog"]');
+    if (ownDialog && isVisible(ownDialog)) return ownDialog;
+    const dialogs = Array.from(document.querySelectorAll('div[role="dialog"]')).filter(isVisible);
+    return dialogs[dialogs.length - 1] || document;
+  }
+
+  function isButtonDisabled(btn) {
+    return !btn || btn.disabled === true || btn.getAttribute('aria-disabled') === 'true';
+  }
+
   function findEnabledPostButton(composerEl) {
-    const scope = composerEl?.closest('div[role="dialog"]') || document;
+    const scope = getComposerScope(composerEl);
     const direct = queryFirstVisible(SEL.postButtonLabels, scope);
-    if (direct && direct.getAttribute('aria-disabled') !== 'true') return direct;
+    if (direct && !isButtonDisabled(direct)) return direct;
 
     const buttons = scope.querySelectorAll('div[role="button"], button');
     for (const btn of buttons) {
-      if (!isVisible(btn)) continue;
-      if (btn.getAttribute('aria-disabled') === 'true') continue;
+      if (!isVisible(btn) || isButtonDisabled(btn)) continue;
       const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim().toLowerCase();
-      if (label === 'post' || label === 'publish' || label === 'poster') return btn;
+      if (POST_BUTTON_TEXTS.has(label)) return btn;
     }
     return null;
+  }
+
+  function describePostButtonFailure(composerEl, prefix = 'Post button') {
+    const scope = getComposerScope(composerEl);
+    const buttons = Array.from(scope.querySelectorAll('div[role="button"], button')).filter(isVisible);
+    for (const btn of buttons) {
+      const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim().toLowerCase();
+      if (POST_BUTTON_TEXTS.has(label) && isButtonDisabled(btn)) {
+        return `${prefix} ("${label}") stayed disabled (text/media not accepted or posting limited by Facebook).`;
+      }
+    }
+    const labels = [...new Set(
+      buttons
+        .map((b) => (b.getAttribute('aria-label') || b.innerText || '').replace(/\s+/g, ' ').trim())
+        .filter((t) => t && t.length <= 28)
+    )].slice(0, 8);
+    if (scope !== document && labels.length) {
+      return `${prefix} not found. Buttons visible: ${labels.join(', ')}.`;
+    }
+    return `${prefix} not found or stayed disabled.`;
   }
 
   function findDialogFileInput(scope) {
@@ -1017,7 +1075,7 @@
     await sleep(900);
     const postTimeout = hasVideo ? 45000 : (hasMedia ? 20000 : 8000);
     const postBtn = await waitForEnabledPostButton(composer, postTimeout);
-    if (!postBtn) return { ok: false, reason: 'Post button not found or stayed disabled.' };
+    if (!postBtn) return { ok: false, reason: describePostButtonFailure(composer) };
 
     postBtn.click();
 
@@ -1074,6 +1132,7 @@
             runId: runMeta?.runId || '',
             postUrl: permalink,
             groupUrl: runMeta?.groupUrl || '',
+            postAsName: runMeta?.postAsName || '',
             text: c.text ? FBP.spintax(c.text) : '',
             image: c.image || null,
             dueAt: postedAt + Number(c.delayMinutes) * 60 * 1000,
@@ -1103,6 +1162,9 @@
     try {
       showToast(`Timed comment #${item.slot || 1}`, FBP.groupLabel(item.groupUrl), false);
       await sleep(1200);
+      if (item.postAsName) {
+        await switchActorIfNeeded(item.postAsName);
+      }
 
       // Look for the comment box on the opened permalink page.
       let commentBox = findCommentBoxIn(document);
@@ -1196,6 +1258,550 @@
     return current;
   }
 
+  /* ---------- Phase 4: actor switching, Buy & Sell detection/listing, Auto Share ---------- */
+  function findBuySellTab() {
+    const tabs = document.querySelectorAll('a[role="tab"], div[role="tab"], [role="tablist"] a, a[href*="buy_sell"]');
+    for (const tab of tabs) {
+      if (!isVisible(tab)) continue;
+      const txt = (tab.getAttribute('aria-label') || tab.innerText || '').trim().toLowerCase();
+      if (txt === 'buy and sell' || txt === 'buy & sell' || txt === 'jual beli' || txt.includes('buy and sell') || txt.includes('jual beli')) {
+        return tab;
+      }
+      const href = (tab.getAttribute('href') || '').toLowerCase();
+      if (href.includes('buy_sell')) return tab;
+    }
+    return null;
+  }
+
+  function detectBuySellGroup() {
+    if (!FBP.isGroupPageUrl(location.href)) return 'standard';
+    if (findBuySellTab()) {
+      safeSend({ type: 'GROUP_TYPE_DETECTED', groupUrl: location.href, groupType: 'buy_sell' });
+      return 'buy_sell';
+    }
+    const text = (document.body?.innerText || '').toLowerCase();
+    const signals = [
+      'sell something',
+      'jual sesuatu',
+      'what are you selling',
+      'buy and sell',
+      'jual beli',
+      'create listing',
+      'buat tawaran',
+    ];
+    const hasSellBtn = Boolean(
+      document.querySelector('[aria-label*="Sell something" i], [aria-label*="Jual sesuatu" i], a[href*="/buy_and_sell"]')
+    );
+    const type = hasSellBtn || signals.filter((s) => text.includes(s)).length >= 2 ? 'buy_sell' : 'standard';
+    safeSend({ type: 'GROUP_TYPE_DETECTED', groupUrl: location.href, groupType: type });
+    return type;
+  }
+
+  async function switchActorIfNeeded(actorName) {
+    const wanted = String(actorName || '').trim().toLowerCase();
+    if (!wanted) return { ok: true, skipped: true };
+
+    const triggers = document.querySelectorAll(
+      '[aria-label*="Your profile" i], [aria-label*="Switch profile" i], [aria-label*="Post as" i], [aria-label*="Posting sebagai" i], [aria-label*="Switch actor" i]'
+    );
+    for (const trig of triggers) {
+      if (!isVisible(trig)) continue;
+      trig.click();
+      await sleep(700);
+      const options = document.querySelectorAll('div[role="menuitem"], div[role="menuitemradio"], div[role="option"], div[role="button"]');
+      for (const opt of options) {
+        if (!isVisible(opt)) continue;
+        const txt = (opt.innerText || opt.getAttribute('aria-label') || '').trim().toLowerCase();
+        if (txt === wanted || txt.includes(wanted)) {
+          opt.click();
+          await sleep(1000);
+          return { ok: true, switched: true };
+        }
+      }
+      // Close popover if target identity wasn't listed here.
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+      await sleep(250);
+    }
+    return { ok: false, reason: `Identity "${actorName}" not available in this group/surface` };
+  }
+
+  function setNativeInputValue(inputEl, value) {
+    if (!inputEl) return false;
+    inputEl.focus();
+    const proto = inputEl.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(inputEl, String(value));
+    else inputEl.value = String(value);
+    inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+
+  function findLabeledInput(scope, keywords, excludeSet) {
+    const fields = scope.querySelectorAll('input:not([type="file"]):not([type="checkbox"]):not([type="radio"]), textarea');
+    for (const el of fields) {
+      if (!isVisible(el)) continue;
+      if (excludeSet && excludeSet.has(el)) continue;
+      const aria = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').toLowerCase();
+      const labelText = (el.closest('label')?.innerText || '').toLowerCase();
+      let labelledBy = '';
+      const lbId = el.getAttribute('aria-labelledby');
+      if (lbId) {
+        labelledBy = lbId.split(/\s+/).map((id) => document.getElementById(id)?.innerText || '').join(' ').toLowerCase();
+      }
+      const forLabel = el.id ? (document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.innerText || '').toLowerCase() : '';
+      // Strictly check only this input's own label attributes (never ancestor containers shared with sibling inputs).
+      const combined = `${aria} ${labelText} ${labelledBy} ${forLabel}`;
+      if (keywords.some((kw) => combined.includes(kw))) return el;
+    }
+    return null;
+  }
+
+  async function selectListingCondition(scope, wantedCondition) {
+    const target = String(wantedCondition || 'New').toLowerCase();
+    const candidates = Array.from(
+      scope.querySelectorAll('label, [role="combobox"], div[role="button"], button')
+    ).filter(isVisible);
+    let trigger = null;
+    for (const el of candidates) {
+      const txt = (el.getAttribute('aria-label') || el.innerText || '').trim().toLowerCase();
+      if (txt === 'condition' || txt === 'kondisi' || txt.startsWith('condition\n') || txt.startsWith('kondisi\n')) {
+        trigger = el;
+        break;
+      }
+    }
+    if (!trigger) return false;
+    trigger.click();
+    await sleep(600);
+
+    const optPhrases = target.includes('like new')
+      ? ['used - like new', 'like new', 'seperti baru']
+      : target.includes('good')
+        ? ['used - good', 'good', 'baik']
+        : target.includes('fair')
+          ? ['used - fair', 'fair', 'cukup']
+          : ['new', 'baru'];
+
+    const opts = Array.from(
+      document.querySelectorAll('[role="option"], [role="menuitem"], [role="menuitemradio"], [role="listbox"] div[role="button"], [role="listbox"] span')
+    ).filter(isVisible);
+    for (const opt of opts) {
+      const txt = (opt.innerText || opt.getAttribute('aria-label') || '').trim().toLowerCase();
+      if (optPhrases.some((p) => txt === p || txt.startsWith(p))) {
+        (opt.closest('[role="option"], [role="menuitem"], [role="menuitemradio"], div[role="button"]') || opt).click();
+        await sleep(500);
+        return true;
+      }
+    }
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+    return false;
+  }
+
+  function clickListingCategoryCard(scope, category) {
+    const phrases = category === 'vehicle'
+      ? ['vehicle for sale', 'vehicle', 'kendaraan']
+      : category === 'home'
+        ? ['property for sale or rent', 'property for sale', 'home for sale', 'properti', 'rumah']
+        : ['item for sale', 'barang dijual'];
+
+    // 1. Check explicit clickable elements inside the dialog first.
+    const clickables = Array.from(scope.querySelectorAll('a, div[role="button"], button, [tabindex="0"]')).filter(isVisible);
+    for (const el of clickables) {
+      const txt = (el.getAttribute('aria-label') || el.innerText || '').trim().toLowerCase();
+      if (phrases.some((p) => txt === p || txt.startsWith(p) || txt.includes(p))) {
+        console.log('[FB Poster] Clicking listing category card:', txt.slice(0, 40));
+        el.click();
+        return true;
+      }
+    }
+
+    // 2. Fallback: find the leaf span matching the exact heading and click its nearest wrapper.
+    const spans = Array.from(scope.querySelectorAll('span, div')).filter(isVisible);
+    for (const s of spans) {
+      if (s.children.length > 0) continue;
+      const txt = (s.textContent || '').trim().toLowerCase();
+      if (phrases.some((p) => txt === p)) {
+        const target = s.closest('a, div[role="button"], button, [tabindex="0"]') || s;
+        console.log('[FB Poster] Clicking listing category leaf target:', txt);
+        target.click();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function findButtonByText(scope, phrases) {
+    const btns = scope.querySelectorAll('div[role="button"], button, a[role="button"], a[href*="/marketplace/create"], a[href*="buy_sell"]');
+    for (const btn of btns) {
+      if (!isVisible(btn) || btn.getAttribute('aria-disabled') === 'true') continue;
+      const txt = (btn.getAttribute('aria-label') || btn.innerText || '').trim().toLowerCase();
+      if (phrases.some((p) => txt === p || txt.includes(p))) return btn;
+    }
+    return null;
+  }
+
+  async function fillListingLocation(locEl, wantedLocation) {
+    if (!locEl || !wantedLocation) return { ok: true };
+    const query = String(wantedLocation).trim();
+    if (!query) return { ok: true };
+
+    locEl.scrollIntoView({ block: 'center', behavior: 'instant' });
+    locEl.focus();
+    locEl.click();
+    await sleep(250);
+    setNativeInputValue(locEl, query);
+    // Trigger keyup/keydown so Facebook's React typeahead starts fetching location suggestions.
+    locEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', code: 'End', bubbles: true }));
+    locEl.dispatchEvent(new KeyboardEvent('keyup', { key: 'End', code: 'End', bubbles: true }));
+
+    const firstToken = query.toLowerCase().split(/[,\s]+/)[0] || '';
+    const conditionLabels = new Set(['new', 'baru', 'used - like new', 'used - good', 'used - fair']);
+    let picked = false;
+    const waitStart = Date.now();
+    while (Date.now() - waitStart < 4000) {
+      await sleep(300);
+      const options = Array.from(
+        document.querySelectorAll('[role="listbox"] [role="option"], ul[role="listbox"] li, [role="option"]')
+      ).filter((el) => {
+        if (!isVisible(el)) return false;
+        const txt = (el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase();
+        return txt.length > 0 && !conditionLabels.has(txt);
+      });
+      if (options.length) {
+        const best = (firstToken && options.find((el) => (el.innerText || '').toLowerCase().includes(firstToken))) || options[0];
+        console.log('[FB Poster] Picking location suggestion:', (best.innerText || '').slice(0, 60));
+        best.click();
+        await sleep(500);
+        picked = true;
+        break;
+      }
+    }
+
+    if (!picked) {
+      // Fallback: keyboard select in case suggestions rendered without role="option".
+      locEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true }));
+      await sleep(200);
+      locEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+      await sleep(500);
+    }
+
+    const parentTxt = (locEl.closest('label')?.parentElement?.innerText || '').toLowerCase();
+    const invalid = locEl.getAttribute('aria-invalid') === 'true'
+      || parentTxt.includes('please enter a valid location')
+      || parentTxt.includes('masukkan lokasi yang valid');
+    if (invalid && !picked) {
+      return {
+        ok: false,
+        reason: `Location "${query}" did not match a Facebook suggestion. Enter an exact city name or leave Location blank.`,
+      };
+    }
+    return { ok: true };
+  }
+
+  function findMeetupCheckboxRow(cb, scope) {
+    const label = cb.closest('label');
+    if (label && scope.contains(label)) return label;
+    let node = cb;
+    for (let depth = 0; depth < 4 && node && node !== scope; depth++) {
+      const parent = node.parentElement;
+      if (!parent || !scope.contains(parent)) break;
+      const cbCount = parent.querySelectorAll('input[type="checkbox"], [role="checkbox"]').length;
+      if (cbCount !== 1) break;
+      node = parent;
+    }
+    return node;
+  }
+
+  function hasMeetupPreferenceControls(scope) {
+    const all = scope.querySelectorAll('input[type="checkbox"], [role="checkbox"]');
+    const phrases = ['public meetup', 'door pick-up', 'door pickup', 'door drop-off', 'door dropoff', 'pertemuan di tempat umum', 'ambil di pintu', 'antar ke pintu'];
+    for (const cb of all) {
+      const row = findMeetupCheckboxRow(cb, scope);
+      const txt = `${cb.getAttribute('aria-label') || ''} ${row?.innerText || ''}`.toLowerCase();
+      if (phrases.some((p) => txt.includes(p))) return true;
+    }
+    return false;
+  }
+
+  async function selectMeetupPreferences(scope, wantedPrefs) {
+    const prefs = Array.isArray(wantedPrefs) && wantedPrefs.length ? wantedPrefs : ['public'];
+    const phraseMap = {
+      public: ['public meetup', 'pertemuan di tempat umum', 'pertemuan publik'],
+      pickup: ['door pick-up', 'door pickup', 'ambil di pintu', 'jemput di rumah'],
+      dropoff: ['door drop-off', 'door dropoff', 'antar ke pintu', 'antar ke rumah'],
+    };
+
+    const all = Array.from(scope.querySelectorAll('input[type="checkbox"], [role="checkbox"]'));
+    let tickedCount = 0;
+    for (const key of prefs) {
+      const phrases = phraseMap[key];
+      if (!phrases) continue;
+      for (const cb of all) {
+        const row = findMeetupCheckboxRow(cb, scope);
+        if (!isVisible(cb) && !isVisible(row)) continue;
+        const txt = `${cb.getAttribute('aria-label') || ''} ${row?.innerText || ''}`.toLowerCase();
+        if (!phrases.some((p) => txt.includes(p))) continue;
+
+        const isChecked = cb.checked === true || cb.getAttribute('aria-checked') === 'true';
+        if (!isChecked) {
+          (isVisible(cb) ? cb : row).scrollIntoView({ block: 'center', behavior: 'instant' });
+          await sleep(150);
+          (isVisible(cb) ? cb : row).click();
+          await sleep(250);
+          const nowChecked = cb.checked === true || cb.getAttribute('aria-checked') === 'true';
+          if (!nowChecked && row && row !== cb) {
+            row.click();
+            await sleep(250);
+          }
+        }
+        tickedCount++;
+        break;
+      }
+    }
+    return tickedCount;
+  }
+
+  async function postBuySellListing(listing, images, mediaOpts) {
+    if (!images || !images.length) {
+      return { ok: false, reason: 'Buy & Sell requires at least one photo. Attach a photo or Image Set and try again.' };
+    }
+
+    const sellPhrases = [
+      'sell something',
+      'jual sesuatu',
+      'what are you selling',
+      'apa yang anda jual',
+      'create listing',
+      'create new listing',
+      'buat tawaran',
+      'jual barang',
+    ];
+
+    let sellBtn = findButtonByText(document, sellPhrases);
+
+    // Facebook lands on the Discussion tab, where only "Write something..." shows.
+    // Click the group's "Buy and sell" tab first so the "Sell something" button mounts.
+    if (!sellBtn) {
+      const tab = findBuySellTab();
+      if (tab) {
+        console.log('[FB Poster] Switching to Buy and sell tab:', tab.innerText || tab.href);
+        tab.click();
+        const waitStart = Date.now();
+        while (Date.now() - waitStart < 6000) {
+          await sleep(400);
+          sellBtn = findButtonByText(document, sellPhrases);
+          if (sellBtn) break;
+        }
+      } else {
+        return { ok: false, reason: 'No Buy and sell tab or Sell something button found in this group.' };
+      }
+    }
+
+    if (!sellBtn) {
+      return { ok: false, reason: 'Opened Buy and sell tab, but Sell something / Create listing button was not found.' };
+    }
+
+    console.log('[FB Poster] Clicking Sell trigger:', sellBtn.innerText || sellBtn.getAttribute('aria-label'));
+    sellBtn.click();
+
+    // Wait for "Create new listing" dialog (either category chooser OR form fields).
+    let dialog = null;
+    let catClicked = false;
+    const dlgStart = Date.now();
+    while (Date.now() - dlgStart < 5000) {
+      await sleep(350);
+      const activeDialogs = Array.from(document.querySelectorAll('div[role="dialog"]')).filter(isVisible);
+      dialog = activeDialogs[activeDialogs.length - 1] || null;
+      if (dialog) {
+        if (findLabeledInput(dialog, ['title', 'judul'])) break;
+        if (clickListingCategoryCard(dialog, listing.category || 'item')) {
+          catClicked = true;
+          break;
+        }
+      }
+    }
+
+    if (catClicked) {
+      await sleep(900);
+    }
+
+    // Wait up to 8s for Title / Price inputs to mount (re-query active dialog each tick).
+    let formScope = document;
+    let titleEl = null;
+    let priceEl = null;
+    const usedFields = new Set();
+    const formStart = Date.now();
+    while (Date.now() - formStart < 8000) {
+      const activeDialogs = Array.from(document.querySelectorAll('div[role="dialog"]')).filter(isVisible);
+      formScope = activeDialogs[activeDialogs.length - 1] || document;
+      usedFields.clear();
+      titleEl = findLabeledInput(formScope, ['title', 'judul'], usedFields);
+      if (titleEl) usedFields.add(titleEl);
+      priceEl = findLabeledInput(formScope, ['price', 'harga'], usedFields);
+      if (titleEl && priceEl) break;
+      await sleep(400);
+    }
+
+    if (!titleEl || !priceEl) {
+      return { ok: false, reason: 'Buy & Sell form fields (Title/Price) not found.' };
+    }
+    usedFields.add(titleEl);
+    usedFields.add(priceEl);
+
+    // Upload photos first (required by Facebook Buy & Sell listings).
+    const imgRes = await attachImagesToComposer(formScope, images, mediaOpts);
+    if (!imgRes.ok) return { ok: false, reason: imgRes.reason };
+
+    setNativeInputValue(titleEl, FBP.spintax(listing.title));
+    await sleep(250);
+    setNativeInputValue(priceEl, listing.price);
+    await sleep(250);
+
+    // Select required Condition dropdown (keeps "Next" disabled if left blank).
+    await selectListingCondition(formScope, listing.condition || 'New');
+
+    // Expand "More details" if Description, Location, or Meetup preferences are collapsed.
+    let descEl = findLabeledInput(formScope, ['description', 'deskripsi'], usedFields);
+    let locEl = findLabeledInput(formScope, ['location', 'lokasi'], usedFields);
+    const needsMeetup = !hasMeetupPreferenceControls(formScope);
+    if ((listing.description && !descEl) || (listing.location && !locEl) || needsMeetup) {
+      const moreBtn = findButtonByText(formScope, ['more details', 'detail selengkapnya', 'detail lainnya']);
+      if (moreBtn) {
+        moreBtn.scrollIntoView({ block: 'center', behavior: 'instant' });
+        moreBtn.click();
+        await sleep(800);
+        descEl = findLabeledInput(formScope, ['description', 'deskripsi'], usedFields);
+        locEl = findLabeledInput(formScope, ['location', 'lokasi'], usedFields);
+      }
+    }
+
+    if (descEl && listing.description) {
+      descEl.scrollIntoView({ block: 'center', behavior: 'instant' });
+      setNativeInputValue(descEl, FBP.spintax(listing.description));
+      usedFields.add(descEl);
+      await sleep(200);
+    }
+    if (locEl && listing.location) {
+      const locRes = await fillListingLocation(locEl, listing.location);
+      if (!locRes.ok) return locRes;
+      usedFields.add(locEl);
+    }
+
+    // Tick at least one Meetup preference checkbox (default: Public meetup).
+    await selectMeetupPreferences(formScope, listing.meetupPrefs);
+
+    // Handle multi-step listing wizard ("Next" -> "Publish"/"Post"), waiting for buttons to enable.
+    for (let step = 0; step < 3; step++) {
+      let clicked = false;
+      const stepStart = Date.now();
+      while (Date.now() - stepStart < 10000) {
+        const activeDialogs = Array.from(document.querySelectorAll('div[role="dialog"]')).filter(isVisible);
+        const curScope = activeDialogs[activeDialogs.length - 1] || formScope;
+        const publishBtn = findButtonByText(curScope, ['publish', 'terbitkan', 'post listing', 'post']);
+        if (publishBtn && publishBtn.getAttribute('aria-disabled') !== 'true' && !publishBtn.disabled) {
+          const pubText = (publishBtn.innerText || '').trim().toLowerCase();
+          if (pubText !== 'next' && pubText !== 'selanjutnya') {
+            publishBtn.click();
+            await sleep(3000);
+            const pending = detectPendingApproval();
+            return { ok: true, commentStatus: pending ? 'pending-approval' : 'skipped', commentsPostedCount: 0, commentsQueuedCount: 0 };
+          }
+        }
+        const nextBtn = findButtonByText(curScope, ['next', 'selanjutnya', 'berikutnya']);
+        if (nextBtn && nextBtn.getAttribute('aria-disabled') !== 'true' && !nextBtn.disabled) {
+          nextBtn.click();
+          clicked = true;
+          await sleep(1000);
+          break;
+        }
+        await sleep(400);
+      }
+      if (!clicked) break;
+    }
+
+    return { ok: false, reason: 'Next/Publish button stayed disabled (check Condition or attach at least 1 photo).' };
+  }
+
+  function extractSourcePostText() {
+    const candidates = document.querySelectorAll('[data-ad-preview="message"], [data-ad-comet-preview="message"], div[role="article"] div[dir="auto"]');
+    for (const el of candidates) {
+      if (!isVisible(el)) continue;
+      const txt = (el.innerText || '').trim();
+      if (txt.length >= 5) return txt;
+    }
+    return '';
+  }
+
+  async function shareOriginalPostToGroup(targetGroupUrl, caption) {
+    await sleep(1200);
+    const shareBtn = findButtonByText(document, ['share', 'bagikan']);
+    if (!shareBtn) return { ok: false, reason: 'Share button not found on source post.' };
+    shareBtn.click();
+    await sleep(900);
+
+    const toGroupBtn = findButtonByText(document, ['share to a group', 'bagikan ke grup', 'group']);
+    if (!toGroupBtn) return { ok: false, reason: 'Share to a group option not found.' };
+    toGroupBtn.click();
+    await sleep(1000);
+
+    const dialog = document.querySelector('div[role="dialog"]') || document;
+    const searchInput = findLabeledInput(dialog, ['search', 'cari']);
+    const slug = FBP.groupLabel(targetGroupUrl).replace(/[-_]/g, ' ');
+    if (searchInput) {
+      setNativeInputValue(searchInput, slug);
+      await sleep(1100);
+    }
+
+    // Select matching group row.
+    const rows = dialog.querySelectorAll('div[role="button"], div[role="listitem"]');
+    let picked = false;
+    for (const row of rows) {
+      if (!isVisible(row)) continue;
+      const txt = (row.innerText || '').toLowerCase();
+      if (slug && txt.includes(slug.toLowerCase())) {
+        row.click();
+        picked = true;
+        break;
+      }
+    }
+    if (!picked && rows.length) {
+      return { ok: false, reason: `Could not match group "${slug}" in Share dialog.` };
+    }
+
+    await sleep(1000);
+    if (caption) {
+      const box = queryFirstVisible(SEL.dialogComposer, document);
+      if (box) await insertIntoLexicalComposer(box, FBP.spintax(caption));
+    }
+
+    const shareDialogs = Array.from(document.querySelectorAll('div[role="dialog"]')).filter(isVisible);
+    const activeShareDialog = shareDialogs[shareDialogs.length - 1] || null;
+    const postBtn = await waitForEnabledPostButton(activeShareDialog, 8000);
+    if (!postBtn) return { ok: false, reason: describePostButtonFailure(activeShareDialog, 'Share Post button') };
+    postBtn.click();
+    await sleep(2500);
+    return { ok: true, commentStatus: 'skipped', commentsPostedCount: 0, commentsQueuedCount: 0 };
+  }
+
+  async function executePageWatch() {
+    if (runningLock) return;
+    const watch = await FBP.get(FBP.STORAGE.activeWatch, null);
+    if (!watch || watch.status !== 'running') return;
+    runningLock = true;
+    try {
+      await sleep(2500);
+      const links = document.querySelectorAll('a[href*="/posts/"], a[href*="/permalink/"], a[href*="story_fbid="]');
+      let latest = '';
+      for (const a of links) {
+        const norm = FBP.normalizePostPermalink(a.href, location.origin);
+        if (norm) { latest = norm; break; }
+      }
+      safeSend({ type: 'WATCH_RESULT', latestPostUrl: latest });
+    } finally {
+      runningLock = false;
+    }
+  }
+
   async function finishRun(pending, status, message) {
     pending.status = status;
     pending.message = message;
@@ -1239,29 +1845,71 @@
           return;
         }
 
-        const targetUrl = FBP.normalizeGroupUrl(pending.groups[pending.index]);
-        const currentUrl = FBP.normalizeGroupUrl(location.href);
+        const rawTarget = pending.groups[pending.index];
+        const targetGroupUrl = FBP.normalizeGroupUrl(rawTarget);
+        const targetUrl = targetGroupUrl || (pending.runType === 'post' ? FBP.normalizeFbUrl(rawTarget) : null);
+        const isGroupTarget = Boolean(targetGroupUrl);
+        const currentGroupUrl = FBP.normalizeGroupUrl(location.href);
         const stepLabel = `[${pending.index + 1}/${pending.groups.length}]`;
+        const targetLabel = isGroupTarget ? FBP.groupLabel(targetUrl) : targetUrl;
 
         if (!targetUrl) {
-          pending.results.push({ group: pending.groups[pending.index], ok: false, reason: 'Invalid URL', at: Date.now() });
+          pending.results.push({ group: rawTarget, ok: false, reason: 'Invalid URL', at: Date.now() });
           pending.index++;
           await FBP.set(FBP.STORAGE.pending, pending);
           continue;
         }
 
-        if (!FBP.isGroupPageUrl(location.href) || currentUrl !== targetUrl) {
-          const destUrl = FBP.groupUrlForOrigin(targetUrl, location.origin) || targetUrl;
+        // Auto Share "Copy into new post": fetch source post text once before opening target groups.
+        if (pending.runType === 'share' && pending.shareMode === 'copy' && !pending.copiedPostCache) {
+          const srcNorm = FBP.normalizePostPermalink(location.href, location.origin) || FBP.normalizeFbUrl(location.href);
+          if (!srcNorm || !location.href.includes(new URL(pending.shareSourceUrl).pathname)) {
+            location.href = pending.shareSourceUrl;
+            return;
+          }
+          await sleep(1500);
+          const copied = extractSourcePostText();
           await updatePending((p) => {
-            p.message = `${stepLabel} Opening ${FBP.groupLabel(targetUrl)}...`;
-            if (Array.isArray(p.groupStates) && p.groupStates[p.index]) {
-              p.groupStates[p.index].status = 'posting';
-              p.groupStates[p.index].note = 'Opening group...';
-            }
+            p.copiedPostCache = copied || ' ';
+            p.message = 'Copied source post text; starting group posts...';
           });
-          showToast(`${stepLabel} Navigating...`, FBP.groupLabel(targetUrl), true);
-          location.href = destUrl;
-          return;
+          continue;
+        }
+
+        // Auto Share "Share original": operate directly from the source post URL.
+        if (pending.runType === 'share' && pending.shareMode === 'original') {
+          if (!location.href.includes(new URL(pending.shareSourceUrl).pathname)) {
+            location.href = pending.shareSourceUrl;
+            return;
+          }
+        } else if (isGroupTarget) {
+          if (!FBP.isGroupPageUrl(location.href) || currentGroupUrl !== targetUrl) {
+            const destUrl = FBP.groupUrlForOrigin(targetUrl, location.origin) || targetUrl;
+            await updatePending((p) => {
+              p.message = `${stepLabel} Opening ${targetLabel}...`;
+              if (Array.isArray(p.groupStates) && p.groupStates[p.index]) {
+                p.groupStates[p.index].status = 'posting';
+                p.groupStates[p.index].note = 'Opening group...';
+              }
+            });
+            showToast(`${stepLabel} Navigating...`, targetLabel, true);
+            location.href = destUrl;
+            return;
+          }
+          // Badge whether this group is Buy & Sell for future runs.
+          detectBuySellGroup();
+        } else {
+          // Direct Page/Profile feed target.
+          const curPath = location.pathname.replace(/\/+$/, '');
+          const tgtPath = new URL(targetUrl).pathname.replace(/\/+$/, '');
+          if (curPath !== tgtPath) {
+            location.href = targetUrl;
+            return;
+          }
+        }
+
+        if (pending.postAsName) {
+          await switchActorIfNeeded(pending.postAsName);
         }
 
         const version = pickVersion(pending);
@@ -1271,21 +1919,39 @@
         const mediaChoice = pickMediaForGroup(pending);
         const selectedImages = mediaChoice.items;
         await updatePending((p) => {
-          p.message = `${stepLabel} Posting to ${FBP.groupLabel(targetUrl)}...`;
+          p.message = `${stepLabel} Posting to ${targetLabel}...`;
           if (Array.isArray(p.groupStates) && p.groupStates[p.index]) {
             p.groupStates[p.index].status = 'posting';
-            p.groupStates[p.index].note = 'Publishing post...';
+            p.groupStates[p.index].note = pending.runType === 'listing'
+              ? 'Creating listing...'
+              : pending.runType === 'share'
+                ? 'Sharing post...'
+                : 'Publishing post...';
           }
         });
-        showToast(`${stepLabel} Posting...`, FBP.groupLabel(targetUrl), true);
+        showToast(`${stepLabel} Working...`, targetLabel, true);
 
-        const result = await postOnceToCurrentGroup(version.text, commentList, selectedImages, {
-          runId: pending.runId,
-          groupUrl: targetUrl,
-          imageSpintax: pending.imageSpintax,
-          imageSpintaxMirror: pending.imageSpintaxMirror,
-          bgStyle: pending.bgStyle,
-        });
+        let result;
+        if (pending.runType === 'listing' && pending.listing) {
+          result = await postBuySellListing(pending.listing, selectedImages, {
+            imageSpintax: pending.imageSpintax,
+            imageSpintaxMirror: pending.imageSpintaxMirror,
+          });
+        } else if (pending.runType === 'share' && pending.shareMode === 'original') {
+          result = await shareOriginalPostToGroup(targetUrl, version.text);
+        } else {
+          const composedText = pending.runType === 'share' && pending.shareMode === 'copy'
+            ? [version.text, (pending.copiedPostCache || '').trim()].filter(Boolean).join('\n\n')
+            : version.text;
+          result = await postOnceToCurrentGroup(composedText, commentList, selectedImages, {
+            runId: pending.runId,
+            groupUrl: targetUrl,
+            postAsName: pending.postAsName || '',
+            imageSpintax: pending.imageSpintax,
+            imageSpintaxMirror: pending.imageSpintaxMirror,
+            bgStyle: pending.bgStyle,
+          });
+        }
 
         if (cancelRequested) return;
 
@@ -1458,6 +2124,8 @@
         executeNextGroup();
       } else if (res?.shouldRunComment) {
         executeActiveComment();
+      } else if (res?.shouldRunWatch) {
+        executePageWatch();
       }
     });
   } catch {

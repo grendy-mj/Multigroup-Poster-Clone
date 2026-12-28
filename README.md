@@ -45,3 +45,4 @@ Static checks and REA parsing pass with zero errors, but Facebook periodically c
 - Buy & Sell listing mode
 - Page vs. Profile posting switcher
 - Optional MCP connector
+ 

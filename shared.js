@@ -6,16 +6,22 @@
 
   const FBP_STORAGE = {
     groups: 'fbp_groups',
+    groupMeta: 'fbp_groupMeta',
     lists: 'fbp_groupLists',
+    pages: 'fbp_pages',
     activeListId: 'fbp_activeListId',
     posts: 'fbp_posts',
     history: 'fbp_history',
     pending: 'fbp_pendingRun',
     commentQueue: 'fbp_commentQueue',
     activeComment: 'fbp_activeComment',
+    autoShareRules: 'fbp_autoShareRules',
+    activeWatch: 'fbp_activeWatch',
     templates: 'fbp_templates',
     wordSets: 'fbp_wordSets',
     imageSets: 'fbp_imageSets',
+    aiBridge: 'fbp_aiBridge',
+    aiDrafts: 'fbp_aiDrafts',
     settings: 'fbp_settings',
     dailyCount: 'fbp_dailyCount',
   };
@@ -466,6 +472,32 @@
     return /https?:\/\/[^\s]+/i.test(String(text || ''));
   }
 
+  const FBP_LISTING_CATEGORIES = [
+    { id: 'item', label: 'Item for sale' },
+    { id: 'vehicle', label: 'Vehicle' },
+    { id: 'home', label: 'Home for sale or rent' },
+  ];
+  const FBP_MAX_LISTING_GROUPS = 20;
+
+  function fbpNormalizeFbUrl(raw) {
+    if (!raw || typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const u = new URL(trimmed.startsWith('http') ? trimmed : 'https://' + trimmed);
+      if (!/^(www\.|m\.|mbasic\.|web\.)?facebook\.com$/i.test(u.hostname)) return null;
+      return u.toString();
+    } catch {
+      return null;
+    }
+  }
+
+  function fbpIsPageUrl(raw) {
+    const fb = fbpNormalizeFbUrl(raw);
+    if (!fb) return false;
+    return fbpNormalizeGroupUrl(fb) === null;
+  }
+
   function fbpDataUrlToFile(item) {
     if (!item || !item.dataUrl) return null;
     const match = String(item.dataUrl).match(/^data:([^;,]+)?;base64,(.*)$/);
@@ -482,7 +514,11 @@
     PROTECTION: FBP_PROTECTION,
     DEFAULT_SETTINGS: FBP_DEFAULT_SETTINGS,
     BG_STYLES: FBP_BG_STYLES,
+    LISTING_CATEGORIES: FBP_LISTING_CATEGORIES,
+    MAX_LISTING_GROUPS: FBP_MAX_LISTING_GROUPS,
     FB_URL_PATTERNS: FBP_FB_URL_PATTERNS,
+    normalizeFbUrl: fbpNormalizeFbUrl,
+    isPageUrl: fbpIsPageUrl,
     normalizeGroupUrl: fbpNormalizeGroupUrl,
     groupUrlForOrigin: fbpGroupUrlForOrigin,
     parseGroupList: fbpParseGroupList,

@@ -46,18 +46,20 @@ This file reflects the **current active plan** only — superseded `v1.0.0` note
 
 ## Next Up
 
-### Phase 4 - Identity, Buy & Sell, and Auto Share
-- [ ] **Post & comment as Page or Profile** switcher (where Facebook and the group allow it), plus direct Page feed posting.
-- [ ] **Buy & Sell group detection**: badge Buy & Sell groups before posting.
-- [ ] **Buy & Sell listing flow**: item / vehicle / home (up to 20 groups per run, title/price/description/photos preview, `"in review"` status).
-- [ ] **Facebook Auto Share**:
-  - Share an existing post URL to saved group lists (`Share original` vs. `Copy into new post`).
-  - Scheduled and recurring re-share batches.
-  - Auto-share new Page / profile posts to a linked group list.
+### Phase 4 - Identity, Buy & Sell, and Auto Share (implemented, needs live Chrome pass)
+- [x] **Post & comment as Page or Profile** switcher (`postAsName` saved in `fbp_pages`, passed to runs and timed comments, switches identity when Facebook offers a switcher) + direct **Page feed posting** targets.
+- [x] **Buy & Sell group detection**: auto-detects Buy & Sell groups during runs (`fbp_groupMeta`) and shows toggleable **Buy & Sell** badges inside the Groups & Lists modal.
+- [x] **Buy & Sell listing flow**: `item` / `vehicle` / `home` categories, Title/Price/Location/Description (Spintax) + photos + Image Spintax + live preview + **20-group cap** + `"in review"` status.
+- [x] **Facebook Auto Share**:
+  - [x] Share an existing post URL to saved group lists (`Share original` vs. `Copy into new post`).
+  - [x] Scheduled and recurring re-share batches (via `Planning & Frequency`).
+  - [x] Auto-share new Page posts watcher (`fbp_autoShareRules`, `fbp-share-watch` alarm every 30 min).
+- [ ] Live Chrome verification of Phase 4 (Page switcher, Buy & Sell detection/listing wizard, Auto Share original/copy, and Page auto-share watcher selectors on live Facebook).
 
 ### Phase 5 - Optional Fast Mode & AI / MCP Connector
 - [ ] **Optional Fast Mode** (direct web requests alongside Safe Background Window mode, based on REA architecture findings — evaluate maintenance/rate-limit/ToS trade-offs first):
   - `declarativeNetRequestWithHostAccess` header rule (`Origin: https://www.facebook.com` on extension POSTs to `facebook.com` API/upload endpoints).
   - Session token fetch (`/ajax/dtsg/?__a=1`) + direct media upload + `/api/graphql/` mutation with configurable template fallback to Safe mode.
 - [ ] **Enhanced safety pacing (optional)**: ban-strike cooldown tracker (`24h / 72h / 168h / 720h`) and duplicate-content similarity warning before posting.
-- [ ] **Optional MCP Connector** for ChatGPT / Claude: local draft-confirm-publish bridge with pairing code (never exposing Facebook credentials).
+- [x] **Local MCP Connector** (clean-room, zero-dependency `mcp-server/server.js` + `AI Assistant (Local MCP)` modal + `Pending AI Draft` review card): HTTP bridge (`127.0.0.1:4789`, pairing code + Bearer token), 30s `chrome.alarms` polling, MCP JSON-RPC over `/mcp` and `--stdio`, draft-only confirmation gate (never auto-publishes, never exposes FB cookies/passwords).
+- [ ] Live Chrome + MCP client test pass (pair extension with `node mcp-server/server.js`, send `create_draft`, review & load draft into composer). *(Optional later: HTTPS relay for ChatGPT/Claude web.)*
