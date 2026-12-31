@@ -3,8 +3,9 @@
   "name": "FB Poster",
   "version": "1.1.0",
   "description": "Bulk-post and schedule to Facebook groups from the Chrome side panel",
-  "permissions": ["storage", "unlimitedStorage", "alarms", "tabs", "sidePanel", "scripting", "power"],
+  "permissions": ["storage", "unlimitedStorage", "alarms", "tabs", "sidePanel", "scripting", "power", "declarativeNetRequestWithHostAccess"],
   "host_permissions": [
+    "https://*.facebook.com/*",
     "https://www.facebook.com/*",
     "https://web.facebook.com/*",
     "https://m.facebook.com/*",

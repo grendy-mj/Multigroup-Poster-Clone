@@ -30,6 +30,13 @@
   const strikeFlashEl = $('strike-flash');
   const resetStrikesBtn = $('reset-strikes');
 
+  const postingModeEl = $('posting-mode');
+  const fastFriendlyNameEl = $('fast-friendly-name');
+  const fastDocIdEl = $('fast-doc-id');
+  const fastTemplateEl = $('fast-variables-template');
+  const fastFallbackEl = $('fast-fallback-safe');
+  const fastStatusEl = $('fast-status');
+
   function renderStrikes(raw) {
     const st = FBP.getStrikeState(raw);
     if (st.activeCooldown) {
@@ -97,6 +104,13 @@
     renderHistory(history);
 
     renderStrikes(await FBP.get(FBP.STORAGE.strikes, null));
+
+    const fastCfg = { ...FBP.DEFAULT_FAST_CONFIG, ...(await FBP.get(FBP.STORAGE.fastConfig, {})) };
+    postingModeEl.value = settings.postingMode === 'fast' ? 'fast' : 'safe';
+    fastFriendlyNameEl.value = fastCfg.friendlyName || 'ComposerStoryCreateMutation';
+    fastDocIdEl.value = fastCfg.docId || '';
+    fastTemplateEl.value = fastCfg.variablesTemplate || '';
+    fastFallbackEl.checked = settings.fastFallbackToSafe !== false;
   }
 
   $('save-settings').addEventListener('click', async () => {
@@ -114,6 +128,8 @@
       backgroundWindow: bgWindowEl.checked,
       naturalStartTime: naturalStartEl.checked,
       retryOnce: retryOnceEl.checked,
+      postingMode: postingModeEl.value === 'fast' ? 'fast' : 'safe',
+      fastFallbackToSafe: fastFallbackEl.checked,
       imageSpintax: imageSpintaxEl.checked,
       imageSpintaxMirror: imageSpintaxMirrorEl.checked,
     };
@@ -181,6 +197,53 @@
     await FBP.set(FBP.STORAGE.history, []);
     renderHistory([]);
     flash(historyStatus, 'Cleared');
+  });
+
+  $('save-fast-config').addEventListener('click', async () => {
+    const tpl = fastTemplateEl.value.trim();
+    if (tpl) {
+      try {
+        // Test parse using dummy substitutions so broken JSON is caught before saving.
+        const probe = tpl
+          .replace(/\{\{GROUP_ID\}\}/g, '12345')
+          .replace(/\{\{ACTOR_ID\}\}/g, '67890')
+          .replace(/\{\{UUID\}\}/g, '00000000-0000-0000-0000-000000000000')
+          .replace(/\{\{MESSAGE\}\}/g, 'test')
+          .replace(/"\{\{PHOTO_IDS\}\}"/g, '[]')
+          .replace(/\{\{PHOTO_IDS\}\}/g, '[]');
+        JSON.parse(probe);
+      } catch (err) {
+        flash(fastStatusEl, `Invalid template JSON: ${err.message}`, true);
+        return;
+      }
+    }
+    const existingSettings = { ...FBP.DEFAULT_SETTINGS, ...(await FBP.get(FBP.STORAGE.settings, {})) };
+    await FBP.set(FBP.STORAGE.settings, {
+      ...existingSettings,
+      postingMode: postingModeEl.value === 'fast' ? 'fast' : 'safe',
+      fastFallbackToSafe: fastFallbackEl.checked,
+    });
+    await FBP.set(FBP.STORAGE.fastConfig, {
+      docId: fastDocIdEl.value.trim(),
+      friendlyName: fastFriendlyNameEl.value.trim() || 'ComposerStoryCreateMutation',
+      variablesTemplate: tpl,
+    });
+    flash(fastStatusEl, 'Fast Mode settings saved');
+  });
+
+  $('test-fast-session').addEventListener('click', async () => {
+    fastStatusEl.textContent = 'Checking session...';
+    fastStatusEl.classList.remove('is-err');
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'FAST_TEST_SESSION' });
+      if (res?.ok) {
+        flash(fastStatusEl, `OK — actorID ${res.actorId}, token ${res.tokenPreview}, jazoest ${res.jazoest}, lsd ${res.hasLsd ? 'yes' : 'no'}`);
+      } else {
+        flash(fastStatusEl, res?.reason || 'Could not read Facebook session', true);
+      }
+    } catch (err) {
+      flash(fastStatusEl, err?.message || 'Could not reach background worker', true);
+    }
   });
 
   $('record-strike').addEventListener('click', async () => {

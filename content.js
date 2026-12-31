@@ -192,38 +192,83 @@
   }
 
   /* ---------- composer automation ---------- */
+  function findDiscussionTab() {
+    const tabs = document.querySelectorAll('a[role="tab"], div[role="tab"], [role="tablist"] a');
+    for (const tab of tabs) {
+      if (!isVisible(tab)) continue;
+      const txt = (tab.innerText || tab.getAttribute('aria-label') || '').trim().toLowerCase();
+      if (txt === 'discussion' || txt === 'diskusi') return tab;
+    }
+    return null;
+  }
+
   function findOpenComposerTrigger() {
     const triggerPhrases = [
       'write something',
       'create a public post',
       'start a discussion',
       "what's on your mind",
+      'create post',
+      'share something',
+      'start a post',
       'tulis sesuatu',
       'buat postingan publik',
+      'buat postingan',
       'mulai diskusi',
       'apa yang anda pikirkan',
+      'bagikan sesuatu',
     ];
-    const buttons = document.querySelectorAll('div[role="button"]');
+    const buttons = document.querySelectorAll('div[role="button"], button');
     for (const btn of buttons) {
       if (!isVisible(btn)) continue;
       const txt = (btn.innerText || btn.getAttribute('aria-label') || '').trim().toLowerCase();
-      if (triggerPhrases.some((p) => txt.includes(p))) return btn;
+      if (txt && txt.length <= 120 && triggerPhrases.some((p) => txt.includes(p))) return btn;
+    }
+    return null;
+  }
+
+  async function waitForComposerTrigger(timeoutMs = 10000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const box = queryFirstVisible(SEL.dialogComposer);
+      if (box) return { type: 'box', el: box };
+      const trigger = findOpenComposerTrigger();
+      if (trigger) return { type: 'trigger', el: trigger };
+      if (cancelRequested) return null;
+      await sleep(400);
     }
     return null;
   }
 
   async function openComposer() {
-    let box = queryFirstVisible(SEL.dialogComposer);
-    if (box) return box;
+    let hit = await waitForComposerTrigger(10000);
 
-    const trigger = findOpenComposerTrigger();
-    if (trigger) {
-      trigger.click();
-      box = await waitForVisible(SEL.dialogComposer, 8000);
+    // If a Buy & Sell group landed on the "Buy and sell" tab, switch to "Discussion" first.
+    if (!hit && FBP.isGroupPageUrl(location.href)) {
+      const discTab = findDiscussionTab();
+      if (discTab && discTab.getAttribute('aria-selected') !== 'true') {
+        discTab.click();
+        await sleep(600);
+        hit = await waitForComposerTrigger(6000);
+      }
+    }
+
+    if (hit?.type === 'box') return hit.el;
+
+    if (hit?.type === 'trigger') {
+      hit.el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      hit.el.click();
+      let box = await waitForVisible(SEL.dialogComposer, 8000);
+      if (box) return box;
+
+      // Retry click once in case React hadn't attached the dialog handler yet.
+      const retryTrig = findOpenComposerTrigger() || hit.el;
+      retryTrig.click();
+      box = await waitForVisible(SEL.dialogComposer, 5000);
       if (box) return box;
     }
 
-    return waitForVisible(SEL.fallbackComposer, 5000);
+    return waitForVisible(SEL.fallbackComposer, 4000);
   }
 
   function composerHasText(el) {
@@ -1040,8 +1085,13 @@
   }
 
   async function postOnceToCurrentGroup(text, comments, images, runMeta) {
+    if (/\/(login|checkpoint)\b/i.test(location.pathname)) {
+      return { ok: false, reason: 'Facebook redirected to login or checkpoint. Log in / clear verification first.' };
+    }
     const composer = await openComposer();
-    if (!composer) return { ok: false, reason: 'Composer not found (log in or verify group posting permission).' };
+    if (!composer) {
+      return { ok: false, reason: `Composer not found on ${location.pathname} (log in or verify group posting permission).` };
+    }
 
     const dialogEl = composer.closest('div[role="dialog"]');
     const hasComments = Array.isArray(comments) && comments.length > 0;
@@ -1739,33 +1789,55 @@
     shareBtn.click();
     await sleep(900);
 
-    const toGroupBtn = findButtonByText(document, ['share to a group', 'bagikan ke grup', 'group']);
+    const toGroupBtn = findButtonByText(document, [
+      'share to a group',
+      'share in a group',
+      'bagikan ke grup',
+      'kirim ke grup',
+    ]);
     if (!toGroupBtn) return { ok: false, reason: 'Share to a group option not found.' };
     toGroupBtn.click();
     await sleep(1000);
 
-    const dialog = document.querySelector('div[role="dialog"]') || document;
+    const openDialogs = Array.from(document.querySelectorAll('div[role="dialog"]')).filter(isVisible);
+    const dialog = openDialogs[openDialogs.length - 1] || document;
+    const rawLabel = FBP.groupLabel(targetGroupUrl);
+    const isNumericId = /^\d+$/.test(rawLabel);
+
+    // Check if we have a human-readable cached group name in fbp_groupMeta for numeric group IDs.
+    const metaMap = await FBP.get(FBP.STORAGE.groupMeta, {});
+    const normUrl = FBP.normalizeGroupUrl(targetGroupUrl);
+    const savedName = (metaMap?.[normUrl]?.name || '').trim();
+    const searchQuery = savedName || (isNumericId ? '' : rawLabel.replace(/[-_]/g, ' '));
+
     const searchInput = findLabeledInput(dialog, ['search', 'cari']);
-    const slug = FBP.groupLabel(targetGroupUrl).replace(/[-_]/g, ' ');
-    if (searchInput) {
-      setNativeInputValue(searchInput, slug);
+    if (searchInput && searchQuery) {
+      setNativeInputValue(searchInput, searchQuery);
       await sleep(1100);
     }
 
-    // Select matching group row.
-    const rows = dialog.querySelectorAll('div[role="button"], div[role="listitem"]');
+    // Select matching group row (match by name/slug text or link href containing numeric group ID).
+    const rows = Array.from(dialog.querySelectorAll('div[role="button"], div[role="listitem"]')).filter(isVisible);
     let picked = false;
     for (const row of rows) {
-      if (!isVisible(row)) continue;
       const txt = (row.innerText || '').toLowerCase();
-      if (slug && txt.includes(slug.toLowerCase())) {
+      const rowHref = row.querySelector('a[href*="/groups/"]')?.href || '';
+      const matchesName = searchQuery && txt.includes(searchQuery.toLowerCase());
+      const matchesId = isNumericId && rowHref.includes(`/groups/${rawLabel}`);
+      if (matchesName || matchesId) {
         row.click();
         picked = true;
         break;
       }
     }
-    if (!picked && rows.length) {
-      return { ok: false, reason: `Could not match group "${slug}" in Share dialog.` };
+    if (!picked) {
+      const labelDesc = searchQuery || `ID ${rawLabel}`;
+      return {
+        ok: false,
+        reason: isNumericId && !savedName
+          ? `Could not match numeric group ${labelDesc} in Share dialog (Facebook group search needs the group name, or use "Copy into new post").`
+          : `Could not match group "${labelDesc}" in Share dialog.`,
+      };
     }
 
     await sleep(1000);

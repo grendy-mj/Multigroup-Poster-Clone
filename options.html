@@ -166,6 +166,37 @@
     </section>
 
     <section>
+      <h2>Fast Mode (Experimental &mdash; GraphQL)</h2>
+      <div class="hint">Sends direct POSTs using your Chrome Facebook cookies (no composer UI). Higher account restriction risk on new accounts, and Facebook rotates <code>doc_id</code> values periodically. Keep <strong>Safe Mode</strong> as default for normal use.</div>
+      <div class="grid">
+        <div>
+          <label for="posting-mode">Default posting mode</label>
+          <select id="posting-mode">
+            <option value="safe">Safe Mode (UI / Background Window)</option>
+            <option value="fast">Fast Mode (Direct GraphQL)</option>
+          </select>
+        </div>
+        <div>
+          <label for="fast-friendly-name">GraphQL friendly name</label>
+          <input type="text" id="fast-friendly-name" placeholder="ComposerStoryCreateMutation">
+        </div>
+      </div>
+      <label for="fast-doc-id">GraphQL doc_id (from DevTools &rarr; Network &rarr; graphql)</label>
+      <input type="text" id="fast-doc-id" placeholder="Leave blank to auto-fallback to Safe Mode">
+      <label for="fast-variables-template">Custom variables JSON template (optional)</label>
+      <textarea id="fast-variables-template" style="min-height:90px;" placeholder='Placeholders: {{GROUP_ID}}, {{ACTOR_ID}}, {{MESSAGE}}, {{PHOTO_IDS}}, {{UUID}}'></textarea>
+      <label class="check-row">
+        <input type="checkbox" id="fast-fallback-safe">
+        <span>Auto-fallback to Safe Mode if Fast Mode fails or doc_id is empty</span>
+      </label>
+      <div class="actions">
+        <button type="button" class="btn-primary" id="save-fast-config">Save Fast Mode</button>
+        <button type="button" class="btn-secondary" id="test-fast-session">Test session token</button>
+        <span class="status" id="fast-status" role="status" aria-live="polite"></span>
+      </div>
+    </section>
+
+    <section>
       <h2>Account Cooldown Tracker</h2>
       <div id="strike-status" class="hint">Loading...</div>
       <div class="hint">Escalating cooldowns on Facebook action blocks: 24h &rarr; 72h &rarr; 168h (7d) &rarr; 720h (30d).</div>

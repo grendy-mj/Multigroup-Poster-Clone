@@ -92,6 +92,7 @@
     commentImageInput: $('comment-image-input'),
     protectionBody: $('protection-body'),
     btnToggleProtection: $('btn-toggle-protection'),
+    fastModeNote: $('fast-mode-note'),
     strikeBox: $('strike-box'),
     strikeSummary: $('strike-summary'),
     btnRecordStrike: $('btn-record-strike'),
@@ -264,25 +265,117 @@
   }
 
   /* ---------- formatting ---------- */
+  function getPostSelection() {
+    const len = els.postText.value.length;
+    const rawStart = Number.isInteger(els.postText.selectionStart) ? els.postText.selectionStart : lastSelection.start;
+    const rawEnd = Number.isInteger(els.postText.selectionEnd) ? els.postText.selectionEnd : lastSelection.end;
+    let start = Math.max(0, Math.min(len, rawStart));
+    let end = Math.max(start, Math.min(len, rawEnd));
+    // Fallback to last saved selection if the button click collapsed focus on the textarea.
+    if (start === end && lastSelection.end > lastSelection.start && lastSelection.end <= len) {
+      start = lastSelection.start;
+      end = lastSelection.end;
+    }
+    return { start, end };
+  }
+
   function applyFormatting(mode) {
-    const start = els.postText.selectionStart;
-    const end = els.postText.selectionEnd;
     const val = els.postText.value;
-    if (start === end && (mode === 'bullet' || mode === 'number')) {
-      const prefix = mode === 'bullet' ? '• ' : '1. ';
-      insertAtCursor(prefix);
+    let { start, end } = getPostSelection();
+
+    // Lists always operate on full line(s), even if only the cursor is placed on a line.
+    if (mode === 'bullet' || mode === 'number') {
+      if (!val.trim()) {
+        insertAtCursor(mode === 'bullet' ? '• ' : '1. ');
+        return;
+      }
+      const lineStart = val.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+      const effectiveEnd = end > start && val[end - 1] === '\n' ? end - 1 : end;
+      const nextNl = val.indexOf('\n', effectiveEnd);
+      const lineEnd = nextNl === -1 ? val.length : nextNl;
+      const block = val.slice(lineStart, lineEnd);
+      const formatted = FBP.formatUnicode(block, mode);
+      els.postText.value = val.slice(0, lineStart) + formatted + val.slice(lineEnd);
+      els.postText.focus();
+      els.postText.setSelectionRange(lineStart, lineStart + formatted.length);
+      lastSelection = { start: lineStart, end: lineStart + formatted.length };
+      syncActiveVersionFromInput();
       return;
     }
+
     if (start === end) {
-      showNotice('Select some text first, then click a formatting button.');
+      showNotice('Select some text in the post box first, then click B / I / U / H1 / H2.', 'err');
+      els.postText.focus();
       return;
     }
+
     const selected = val.slice(start, end);
     const formatted = FBP.formatUnicode(selected, mode);
     els.postText.value = val.slice(0, start) + formatted + val.slice(end);
     els.postText.focus();
     els.postText.setSelectionRange(start, start + formatted.length);
+    lastSelection = { start, end: start + formatted.length };
     syncActiveVersionFromInput();
+  }
+
+  function handleListEnter(e) {
+    if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    const start = els.postText.selectionStart;
+    const end = els.postText.selectionEnd;
+    if (start !== end) return;
+    const val = els.postText.value;
+    const lineStart = val.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+    const lineBeforeCursor = val.slice(lineStart, start);
+    const nextNl = val.indexOf('\n', start);
+    const lineEnd = nextNl === -1 ? val.length : nextNl;
+    const fullLine = val.slice(lineStart, lineEnd);
+
+    const bulletMatch = fullLine.match(/^(\s*)(•\s+)(.*)$/);
+    if (bulletMatch && lineBeforeCursor.startsWith(bulletMatch[1] + bulletMatch[2])) {
+      e.preventDefault();
+      if (!bulletMatch[3].trim() && start === lineEnd) {
+        els.postText.value = val.slice(0, lineStart) + val.slice(lineEnd);
+        els.postText.setSelectionRange(lineStart, lineStart);
+      } else {
+        const insert = `\n${bulletMatch[1]}• `;
+        els.postText.value = val.slice(0, start) + insert + val.slice(end);
+        const pos = start + insert.length;
+        els.postText.setSelectionRange(pos, pos);
+      }
+      lastSelection = { start: els.postText.selectionStart, end: els.postText.selectionEnd };
+      syncActiveVersionFromInput();
+      return;
+    }
+
+    const numMatch = fullLine.match(/^(\s*)(\d+)\.(\s+)(.*)$/);
+    if (numMatch && lineBeforeCursor.startsWith(`${numMatch[1]}${numMatch[2]}.${numMatch[3]}`)) {
+      e.preventDefault();
+      if (!numMatch[4].trim() && start === lineEnd) {
+        els.postText.value = val.slice(0, lineStart) + val.slice(lineEnd);
+        els.postText.setSelectionRange(lineStart, lineStart);
+      } else {
+        const indent = numMatch[1];
+        const nextNum = Number(numMatch[2]) + 1;
+        const insert = `\n${indent}${nextNum}. `;
+        const before = val.slice(0, start);
+        const tailLines = val.slice(end).split('\n');
+        let running = nextNum;
+        for (let i = 1; i < tailLines.length; i++) {
+          const m = tailLines[i].match(/^(\s*)(\d+)\.(\s+.*)$/);
+          if (m && m[1] === indent) {
+            running++;
+            tailLines[i] = `${m[1]}${running}.${m[3]}`;
+          } else {
+            break;
+          }
+        }
+        els.postText.value = before + insert + tailLines.join('\n');
+        const pos = start + insert.length;
+        els.postText.setSelectionRange(pos, pos);
+      }
+      lastSelection = { start: els.postText.selectionStart, end: els.postText.selectionEnd };
+      syncActiveVersionFromInput();
+    }
   }
 
   /* ---------- emoji picker ---------- */
@@ -316,6 +409,14 @@
     els.customJitterSec.value = String(settingsCache.jitterSec ?? 15);
     els.shuffleGroups.checked = Boolean(settingsCache.shuffleGroups);
     els.backgroundWindow.checked = settingsCache.backgroundWindow !== false;
+
+    const postingMode = settingsCache.postingMode === 'fast' ? 'fast' : 'safe';
+    document.querySelectorAll('[data-posting-mode]').forEach((btn) => {
+      const active = btn.dataset.postingMode === postingMode;
+      btn.classList.toggle('pill-btn-accent', active);
+      btn.setAttribute('aria-checked', String(active));
+    });
+    if (els.fastModeNote) els.fastModeNote.hidden = postingMode !== 'fast';
 
     const bpEvery = Number(settingsCache.batchPauseEvery) || 0;
     const bpMin = Number(settingsCache.batchPauseMin) || 2;
@@ -1414,6 +1515,8 @@
       jitterSec: Number(settingsCache.jitterSec) || 0,
       shuffleGroups: Boolean(settingsCache.shuffleGroups),
       backgroundWindow: settingsCache.backgroundWindow !== false,
+      postingMode: settingsCache.postingMode === 'fast' ? 'fast' : 'safe',
+      fastFallbackToSafe: settingsCache.fastFallbackToSafe !== false,
       batchPauseEvery: Number(settingsCache.batchPauseEvery) || 0,
       batchPauseMin: Number(settingsCache.batchPauseMin) || 2,
       createdAt: Date.now(),
@@ -1826,8 +1929,9 @@
     URL.revokeObjectURL(url);
   }
 
-  /* ---------- AI assistant (local MCP) ---------- */
+  /* ---------- AI assistant (local MCP — UI removed, code kept for later) ---------- */
   async function renderAiBridgeStatus() {
+    if (!els.aiBridgeUrl || !els.aiStatusBadge || !els.aiStatusMeta) return;
     const bridge = await FBP.get(FBP.STORAGE.aiBridge, null);
     const connected = Boolean(bridge?.token && bridge?.url);
     els.aiBridgeUrl.value = bridge?.url || 'http://127.0.0.1:4789';
@@ -1853,6 +1957,7 @@
   }
 
   async function renderAiDraftBanner() {
+    if (!els.aiDraftBanner) return;
     const drafts = await FBP.get(FBP.STORAGE.aiDrafts, []);
     if (!drafts.length) {
       els.aiDraftBanner.hidden = true;
@@ -1924,13 +2029,14 @@
     els.tabContent.addEventListener('click', () => switchTab('content'));
     els.tabQueue.addEventListener('click', () => switchTab('queue'));
 
-    $('btn-ai').addEventListener('click', async () => {
+    // MCP UI is currently removed from sidepanel.html; guard listeners so code stays intact.
+    $('btn-ai')?.addEventListener('click', async () => {
       await renderAiBridgeStatus();
       openModal('modal-ai');
     });
-    $('btn-load-ai-draft').addEventListener('click', loadFirstAiDraft);
-    $('btn-dismiss-ai-draft').addEventListener('click', dismissFirstAiDraft);
-    els.btnAiConnect.addEventListener('click', async () => {
+    $('btn-load-ai-draft')?.addEventListener('click', loadFirstAiDraft);
+    $('btn-dismiss-ai-draft')?.addEventListener('click', dismissFirstAiDraft);
+    els.btnAiConnect?.addEventListener('click', async () => {
       const url = els.aiBridgeUrl.value.trim() || 'http://127.0.0.1:4789';
       const code = els.aiPairCode.value.trim().toUpperCase();
       if (!code) {
@@ -1952,7 +2058,7 @@
         await renderAiBridgeStatus();
       }
     });
-    els.btnAiSync.addEventListener('click', async () => {
+    els.btnAiSync?.addEventListener('click', async () => {
       try {
         const res = await chrome.runtime.sendMessage({ type: 'AI_SYNC_NOW' });
         if (!res?.ok) showNotice(res?.error || 'Sync failed.', 'err');
@@ -1963,7 +2069,7 @@
       await renderAiBridgeStatus();
       await renderAiDraftBanner();
     });
-    els.btnAiDisconnect.addEventListener('click', async () => {
+    els.btnAiDisconnect?.addEventListener('click', async () => {
       try {
         await chrome.runtime.sendMessage({ type: 'AI_UNPAIR' });
       } catch {}
@@ -2023,15 +2129,21 @@
       showNotice('List deleted.');
     });
 
-    els.postText.addEventListener('input', syncActiveVersionFromInput);
-    els.postText.addEventListener('mouseup', () => {
+    const saveSelection = () => {
       lastSelection = { start: els.postText.selectionStart, end: els.postText.selectionEnd };
+    };
+    els.postText.addEventListener('input', () => {
+      saveSelection();
+      syncActiveVersionFromInput();
     });
-    els.postText.addEventListener('keyup', () => {
-      lastSelection = { start: els.postText.selectionStart, end: els.postText.selectionEnd };
-    });
+    els.postText.addEventListener('mouseup', saveSelection);
+    els.postText.addEventListener('keyup', saveSelection);
+    els.postText.addEventListener('select', saveSelection);
+    els.postText.addEventListener('keydown', handleListEnter);
 
     document.querySelectorAll('[data-fmt]').forEach((btn) => {
+      // Keep focus and selection inside the textarea when clicking toolbar buttons.
+      btn.addEventListener('mousedown', (e) => e.preventDefault());
       btn.addEventListener('click', () => applyFormatting(btn.dataset.fmt));
     });
 
@@ -2174,6 +2286,14 @@
     });
     els.backgroundWindow.addEventListener('change', async () => {
       await saveSettingsPatch({ backgroundWindow: els.backgroundWindow.checked });
+    });
+
+    document.querySelectorAll('[data-posting-mode]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const mode = btn.dataset.postingMode === 'fast' ? 'fast' : 'safe';
+        await saveSettingsPatch({ postingMode: mode });
+        renderProtection();
+      });
     });
 
     document.querySelectorAll('.seg-btn[data-repeat]').forEach((btn) => {

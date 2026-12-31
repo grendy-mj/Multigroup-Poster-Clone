@@ -1,11 +1,12 @@
 /* FB Poster MV3 background service worker.
    Keeps no mutable state in globals; persists everything in chrome.storage.local
    and uses chrome.alarms for scheduled and repeating runs. */
-importScripts('shared.js');
+importScripts('shared.js', 'fastmode.js');
 
 const ALARM_PREFIX = 'fbp-post-';
 const WAKE_PREFIX = 'fbp-wake-';
 const CMT_PREFIX = 'fbp-cmt-';
+const FAST_NEXT_ALARM = 'fbp-fast-next';
 const AI_POLL_ALARM = 'fbp-ai-poll';
 const SHARE_WATCH_ALARM = 'fbp-share-watch';
 const KEEP_AWAKE_WINDOW_MS = 60 * 60 * 1000; // 1 hour before scheduled run
@@ -41,10 +42,14 @@ chrome.runtime.onInstalled.addListener(async () => {
   if (!existing || typeof existing !== 'object') {
     await FBP.set(FBP.STORAGE.settings, FBP.DEFAULT_SETTINGS);
   }
+  const activeSettings = { ...FBP.DEFAULT_SETTINGS, ...(existing || {}) };
+  await FBPFast.syncOriginRule(activeSettings.postingMode === 'fast');
   await syncAlarms();
 });
 
 chrome.runtime.onStartup.addListener(async () => {
+  const activeSettings = { ...FBP.DEFAULT_SETTINGS, ...(await FBP.get(FBP.STORAGE.settings, {})) };
+  await FBPFast.syncOriginRule(activeSettings.postingMode === 'fast');
   await syncAlarms();
 });
 
@@ -193,6 +198,9 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local') return;
   if (changes[FBP.STORAGE.posts] || changes[FBP.STORAGE.commentQueue] || changes[FBP.STORAGE.autoShareRules]) {
     syncAlarms().catch((err) => console.warn('FB Poster: syncAlarms error:', err));
+  } else if (changes[FBP.STORAGE.settings]) {
+    const nextSettings = { ...FBP.DEFAULT_SETTINGS, ...(changes[FBP.STORAGE.settings].newValue || {}) };
+    FBPFast.syncOriginRule(nextSettings.postingMode === 'fast').catch(() => {});
   } else if (changes[FBP.STORAGE.pending]) {
     updateKeepAwakeState().catch(() => {});
   }
@@ -368,6 +376,11 @@ async function startRunFromJob(job, preferredTabId) {
     ...(await FBP.get(FBP.STORAGE.settings, {})),
   };
 
+  const postingMode = job.postingMode === 'fast' || (!job.postingMode && settings.postingMode === 'fast')
+    ? 'fast'
+    : 'safe';
+  const fastEligible = postingMode === 'fast' && runType === 'post' && !preferredTabId;
+
   const shouldShuffle = job.shuffleGroups !== undefined
     ? Boolean(job.shuffleGroups)
     : Boolean(settings.shuffleGroups);
@@ -389,7 +402,7 @@ async function startRunFromJob(job, preferredTabId) {
     ? (FBP.normalizeFbUrl(job.shareSourceUrl) || orderedGroups[0])
     : orderedGroups[0];
 
-  if (!targetTabId) {
+  if (!fastEligible && !targetTabId) {
     if (useBgWindow) {
       const opened = await openBackgroundRunnerWindow(initialOpenUrl);
       targetTabId = opened.tabId;
@@ -424,6 +437,11 @@ async function startRunFromJob(job, preferredTabId) {
   const run = {
     runId: job.id || FBP.genId('run'),
     runType,
+    engine: fastEligible ? 'fast' : 'safe',
+    fastFallbackToSafe: job.fastFallbackToSafe !== undefined
+      ? Boolean(job.fastFallbackToSafe)
+      : settings.fastFallbackToSafe !== false,
+    useBgWindow,
     postAsName: String(job.postAsName || '').trim(),
     listing: runType === 'listing' ? job.listing : null,
     shareSourceUrl: runType === 'share' ? FBP.normalizeFbUrl(job.shareSourceUrl) : null,
@@ -470,6 +488,13 @@ async function startRunFromJob(job, preferredTabId) {
   await FBP.set(FBP.STORAGE.pending, run);
   await updateKeepAwakeState();
 
+  if (fastEligible) {
+    processFastModeStep(run.runId).catch((err) => {
+      console.warn('FB Poster: Fast Mode step error:', err);
+    });
+    return { ok: true, runId: run.runId, engine: 'fast' };
+  }
+
   if (createdNewTab) {
     return { ok: true, runId: run.runId, tabId: targetTabId };
   }
@@ -515,6 +540,7 @@ async function cancelWaitingComments(onlyRunId) {
 }
 
 async function stopActiveRun() {
+  await chrome.alarms.clear(FAST_NEXT_ALARM).catch(() => {});
   const pending = await FBP.get(FBP.STORAGE.pending, null);
   if (pending && pending.status === 'running') {
     pending.status = 'stopped';
@@ -743,7 +769,274 @@ async function runPageShareWatcher() {
   });
 }
 
+async function appendHistoryEntry(entry) {
+  const h = await FBP.get(FBP.STORAGE.history, []);
+  h.push(entry);
+  if (h.length > 500) h.splice(0, h.length - 500);
+  await FBP.set(FBP.STORAGE.history, h);
+}
+
+async function incrementDailyCountBg() {
+  const today = FBP.todayKey();
+  const cur = await FBP.get(FBP.STORAGE.dailyCount, { date: today, count: 0 });
+  const nextCount = cur.date === today ? (Number(cur.count) || 0) + 1 : 1;
+  await FBP.set(FBP.STORAGE.dailyCount, { date: today, count: nextCount });
+  return nextCount;
+}
+
+function chooseVersionForRun(run) {
+  const versions = Array.isArray(run.versions) && run.versions.length ? run.versions : [''];
+  if (versions.length === 1) return { index: 0, text: FBP.spintax(versions[0]) };
+  const candidates = versions.map((_, i) => i).filter((i) => i !== run.lastVersionIndex);
+  const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+  return { index: chosen, text: FBP.spintax(versions[chosen]) };
+}
+
+function chooseMediaForRun(run) {
+  const sets = Array.isArray(run.imageSets) ? run.imageSets.filter((s) => s?.items?.length) : [];
+  if (sets.length) {
+    const candidates = sets.length > 1
+      ? sets.map((_, i) => i).filter((i) => i !== run.lastSetIndex)
+      : [0];
+    const setIndex = candidates[Math.floor(Math.random() * candidates.length)];
+    const items = sets[setIndex].items;
+    return { items: run.imageMode === 'random' ? [items[Math.floor(Math.random() * items.length)]] : items, setIndex };
+  }
+  const imgs = Array.isArray(run.images) ? run.images : [];
+  if (!imgs.length) return { items: [], setIndex: -1 };
+  return {
+    items: run.imageMode === 'random' ? [imgs[Math.floor(Math.random() * imgs.length)]] : imgs,
+    setIndex: -1,
+  };
+}
+
+async function handoffFastRunToSafeMode(run, reason) {
+  const nextGroup = run.groups[run.index];
+  if (!nextGroup) return;
+
+  run.engine = 'safe';
+  run.message = `Fast Mode fallback (${reason}) — opening Safe Mode...`;
+  run.nextPostAt = null;
+  if (Array.isArray(run.groupStates) && run.groupStates[run.index]) {
+    run.groupStates[run.index].status = 'running';
+    run.groupStates[run.index].note = `Fallback to Safe Mode: ${reason}`;
+  }
+
+  let targetTabId = null;
+  let runnerWindowId = null;
+  let ownsWindow = false;
+  if (run.useBgWindow !== false) {
+    const opened = await openBackgroundRunnerWindow(nextGroup);
+    targetTabId = opened.tabId;
+    runnerWindowId = opened.windowId ?? null;
+    ownsWindow = opened.ownsWindow !== false && typeof runnerWindowId === 'number';
+  } else {
+    const created = await chrome.tabs.create({ url: nextGroup, active: true });
+    targetTabId = created.id;
+  }
+
+  run.tabId = targetTabId;
+  run.windowId = runnerWindowId;
+  run.ownsWindow = ownsWindow;
+  run.updatedAt = Date.now();
+  await FBP.set(FBP.STORAGE.pending, run);
+  await chrome.alarms.clear(FAST_NEXT_ALARM).catch(() => {});
+  await updateKeepAwakeState();
+}
+
+async function processFastModeStep(expectedRunId) {
+  const run = await FBP.get(FBP.STORAGE.pending, null);
+  if (!run || run.status !== 'running' || run.engine !== 'fast') return;
+  if (expectedRunId && run.runId !== expectedRunId) return;
+
+  if (run.index >= run.groups.length) {
+    const okCount = (run.results || []).filter((r) => r.ok).length;
+    run.status = 'done';
+    run.nextPostAt = null;
+    run.message = `Completed (Fast Mode): ${okCount}/${run.groups.length} posted`;
+    run.updatedAt = Date.now();
+    await FBP.set(FBP.STORAGE.pending, run);
+    await updateKeepAwakeState();
+    return;
+  }
+
+  const today = FBP.todayKey();
+  const dailyObj = await FBP.get(FBP.STORAGE.dailyCount, { date: today, count: 0 });
+  const daily = dailyObj.date === today ? (Number(dailyObj.count) || 0) : 0;
+  if (run.dailyLimit > 0 && daily >= run.dailyLimit) {
+    run.status = 'done';
+    run.nextPostAt = null;
+    run.message = `Daily limit reached (${daily}/${run.dailyLimit})`;
+    run.updatedAt = Date.now();
+    await FBP.set(FBP.STORAGE.pending, run);
+    await updateKeepAwakeState();
+    return;
+  }
+
+  const targetUrl = run.groups[run.index];
+  const stepLabel = `[${run.index + 1}/${run.groups.length}]`;
+  if (Array.isArray(run.groupStates) && run.groupStates[run.index]) {
+    run.groupStates[run.index].status = 'running';
+    run.groupStates[run.index].note = 'Fast Mode GraphQL request...';
+  }
+  run.message = `${stepLabel} Fast Mode posting to ${FBP.groupLabel(targetUrl)}...`;
+  run.updatedAt = Date.now();
+  await FBP.set(FBP.STORAGE.pending, run);
+
+  const version = chooseVersionForRun(run);
+  const mediaChoice = chooseMediaForRun(run);
+  const fastConfig = {
+    ...FBP.DEFAULT_FAST_CONFIG,
+    ...(await FBP.get(FBP.STORAGE.fastConfig, {})),
+  };
+
+  let fbOrigin = 'https://www.facebook.com';
+  try { fbOrigin = new URL(targetUrl).origin; } catch {}
+
+  const res = await FBPFast.publishGroupPostFast({
+    groupUrl: targetUrl,
+    text: version.text,
+    images: mediaChoice.items,
+    config: fastConfig,
+    origin: fbOrigin,
+    postAsName: run.postAsName || '',
+    imageSpintax: run.imageSpintax !== false,
+    imageSpintaxMirror: Boolean(run.imageSpintaxMirror),
+  });
+
+  // Re-read in case user clicked Stop while the request was in flight.
+  const latest = await FBP.get(FBP.STORAGE.pending, null);
+  if (!latest || latest.status !== 'running' || latest.runId !== run.runId) return;
+
+  if (!res.ok && res.blocked) {
+    const entry = {
+      group: targetUrl,
+      status: 'failed',
+      pendingApproval: false,
+      commentPosted: false,
+      at: Date.now(),
+      reason: res.reason,
+      versionIndex: version.index,
+      textPreview: String(version.text || '').replace(/\s+/g, ' ').trim().slice(0, 240),
+    };
+    await appendHistoryEntry(entry);
+    const strikes = FBP.applyStrike(await FBP.get(FBP.STORAGE.strikes, null), res.reason);
+    await FBP.set(FBP.STORAGE.strikes, strikes);
+    latest.results.push({ group: targetUrl, ok: false, reason: res.reason, at: entry.at });
+    if (Array.isArray(latest.groupStates) && latest.groupStates[latest.index]) {
+      latest.groupStates[latest.index].status = 'failed';
+      latest.groupStates[latest.index].note = res.reason;
+    }
+    latest.status = 'stopped';
+    latest.nextPostAt = null;
+    latest.message = 'Paused: possible Facebook restriction detected (cooldown started)';
+    latest.updatedAt = Date.now();
+    await FBP.set(FBP.STORAGE.pending, latest);
+    await chrome.alarms.clear(FAST_NEXT_ALARM).catch(() => {});
+    await updateKeepAwakeState();
+    return;
+  }
+
+  if (!res.ok && res.fallback && latest.fastFallbackToSafe !== false) {
+    await handoffFastRunToSafeMode(latest, res.reason);
+    return;
+  }
+
+  let commentsQueuedCount = 0;
+  const commentList = Array.isArray(latest.comments) ? latest.comments : [];
+  if (res.ok && commentList.length && res.permalink) {
+    const queue = await FBP.get(FBP.STORAGE.commentQueue, []);
+    const now = Date.now();
+    commentList.forEach((c, idx) => {
+      const delayMs = (Number(c.delayMinutes) || 0) > 0
+        ? Number(c.delayMinutes) * 60 * 1000
+        : 15000 + idx * 5000;
+      queue.push({
+        id: FBP.genId('cmt'),
+        runId: latest.runId,
+        postUrl: res.permalink,
+        groupUrl: targetUrl,
+        postAsName: latest.postAsName || '',
+        text: c.text ? FBP.spintax(c.text) : '',
+        image: c.image || null,
+        dueAt: now + delayMs,
+        slot: idx + 1,
+        status: 'waiting',
+        createdAt: now,
+        note: '',
+      });
+      commentsQueuedCount++;
+    });
+    await FBP.set(FBP.STORAGE.commentQueue, queue);
+    await syncAlarms();
+  }
+
+  const note = res.ok
+    ? [
+        'Fast Mode posted',
+        commentsQueuedCount ? `${commentsQueuedCount} comment(s) queued` : '',
+      ].filter(Boolean).join('; ')
+    : res.reason;
+
+  const entry = {
+    group: targetUrl,
+    status: res.ok ? 'ok' : 'failed',
+    pendingApproval: false,
+    commentPosted: false,
+    commentsPostedCount: 0,
+    commentsQueuedCount,
+    at: Date.now(),
+    reason: note,
+    versionIndex: version.index,
+    textPreview: String(version.text || '').replace(/\s+/g, ' ').trim().slice(0, 240),
+  };
+  await appendHistoryEntry(entry);
+  const newDailyCount = res.ok ? await incrementDailyCountBg() : daily;
+
+  latest.results.push({ group: targetUrl, ok: res.ok, reason: note, at: entry.at });
+  if (Array.isArray(latest.groupStates) && latest.groupStates[latest.index]) {
+    latest.groupStates[latest.index].status = res.ok ? 'ok' : 'failed';
+    latest.groupStates[latest.index].note = note;
+  }
+  latest.lastVersionIndex = version.index;
+  if (mediaChoice.setIndex >= 0) latest.lastSetIndex = mediaChoice.setIndex;
+  latest.index++;
+  latest.updatedAt = Date.now();
+
+  if (latest.index >= latest.groups.length) {
+    const okCount = latest.results.filter((r) => r.ok).length;
+    latest.status = 'done';
+    latest.nextPostAt = null;
+    latest.message = `Completed (Fast Mode): ${okCount}/${latest.groups.length} posted`;
+    await FBP.set(FBP.STORAGE.pending, latest);
+    await updateKeepAwakeState();
+    return;
+  }
+
+  const pauseEvery = Number(latest.batchPauseEvery) || 0;
+  const isBatchPause = pauseEvery > 0 && latest.index > 0 && latest.index % pauseEvery === 0;
+  const delayMs = isBatchPause
+    ? FBP.batchPauseMs(latest.batchPauseMin)
+    : FBP.randomDelayMs(latest.protection, {
+        customMinSec: latest.customMinSec,
+        customMaxSec: latest.customMaxSec,
+        jitterSec: latest.jitterSec,
+        dailyCount: newDailyCount,
+      });
+  const nextPostAt = Date.now() + delayMs;
+  latest.nextPostAt = nextPostAt;
+  latest.message = isBatchPause
+    ? `Fast Mode batch pause: ${Math.ceil(delayMs / 60000)}m...`
+    : `Fast Mode: waiting ${Math.ceil(delayMs / 1000)}s before next group...`;
+  await FBP.set(FBP.STORAGE.pending, latest);
+  await chrome.alarms.create(FAST_NEXT_ALARM, { when: nextPostAt });
+}
+
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === FAST_NEXT_ALARM) {
+    await processFastModeStep();
+    return;
+  }
   if (alarm.name === SHARE_WATCH_ALARM) {
     await runPageShareWatcher();
     return;
@@ -774,34 +1067,15 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     return;
   }
 
-  const fbTabs = await chrome.tabs.query({ url: FBP.FB_URL_PATTERNS });
-  if (!fbTabs.length) {
-    // Open the first group directly so scheduled posts can proceed if Chrome is open.
-    const firstGroup = FBP.normalizeGroupUrl((post.groups || [])[0]);
-    if (!firstGroup) {
-      post.status = 'failed';
-      post.lastError = 'No valid group URL';
-      await FBP.set(FBP.STORAGE.posts, posts);
-      return;
-    }
-    const created = await chrome.tabs.create({ url: firstGroup, active: true });
-    const res = await startRunFromJob(post, created.id);
-    if (!res.ok) {
-      post.status = 'failed';
-      post.lastError = res.error;
-    } else {
-      post.status = 'running';
-      post.lastRunAt = Date.now();
-    }
+  // Delegate tab/window/Fast Mode selection to startRunFromJob so scheduled runs
+  // respect Background Window Safe Mode, Fast Mode, and Page URL targets.
+  const res = await startRunFromJob(post);
+  if (!res.ok) {
+    post.status = 'failed';
+    post.lastError = res.error;
   } else {
-    const res = await startRunFromJob(post, fbTabs[0].id);
-    if (!res.ok) {
-      post.status = 'failed';
-      post.lastError = res.error;
-    } else {
-      post.status = 'running';
-      post.lastRunAt = Date.now();
-    }
+    post.status = 'running';
+    post.lastRunAt = Date.now();
   }
 
   // Schedule next occurrence if repeating (advance from baseRunAt so jitter doesn't drift).
@@ -1063,6 +1337,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     (async () => {
       const res = await aiSyncAndPoll();
       sendResponse(res);
+    })();
+    return true;
+  }
+
+  if (msg.type === 'FAST_TEST_SESSION') {
+    (async () => {
+      try {
+        const res = await FBPFast.testSession(msg.origin || 'https://www.facebook.com');
+        sendResponse(res);
+      } catch (err) {
+        sendResponse({ ok: false, reason: err?.message || 'Fast Mode session check failed.' });
+      }
     })();
     return true;
   }

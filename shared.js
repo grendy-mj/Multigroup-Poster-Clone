@@ -23,8 +23,15 @@
     aiBridge: 'fbp_aiBridge',
     aiDrafts: 'fbp_aiDrafts',
     strikes: 'fbp_strikes',
+    fastConfig: 'fbp_fastConfig',
     settings: 'fbp_settings',
     dailyCount: 'fbp_dailyCount',
+  };
+
+  const FBP_DEFAULT_FAST_CONFIG = {
+    docId: '',
+    friendlyName: 'ComposerStoryCreateMutation',
+    variablesTemplate: '',
   };
 
   const FBP_STRIKE_COOLDOWN_HOURS = [24, 72, 168, 720];
@@ -48,6 +55,8 @@
     retryOnce: true,
     naturalStartTime: true,
     backgroundWindow: true,
+    postingMode: 'safe',
+    fastFallbackToSafe: true,
     imageSpintax: true,
     imageSpintaxMirror: false,
   };
@@ -492,6 +501,25 @@
     return d.getTime();
   }
 
+  function fbpUnmapBoldItalicChar(ch) {
+    const code = ch.codePointAt(0);
+    // Mathematical Serif Bold (A-Z, a-z, 0-9) -> h1
+    if (code >= 0x1D400 && code <= 0x1D419) return { ch: String.fromCodePoint(65 + (code - 0x1D400)), style: 'serif-bold' };
+    if (code >= 0x1D41A && code <= 0x1D433) return { ch: String.fromCodePoint(97 + (code - 0x1D41A)), style: 'serif-bold' };
+    if (code >= 0x1D7CE && code <= 0x1D7D7) return { ch: String.fromCodePoint(48 + (code - 0x1D7CE)), style: 'serif-bold' };
+    // Mathematical Sans-Serif Bold (A-Z, a-z, 0-9) -> bold
+    if (code >= 0x1D5D4 && code <= 0x1D5ED) return { ch: String.fromCodePoint(65 + (code - 0x1D5D4)), style: 'bold' };
+    if (code >= 0x1D5EE && code <= 0x1D607) return { ch: String.fromCodePoint(97 + (code - 0x1D5EE)), style: 'bold' };
+    if (code >= 0x1D7EC && code <= 0x1D7F5) return { ch: String.fromCodePoint(48 + (code - 0x1D7EC)), style: 'bold' };
+    // Mathematical Sans-Serif Italic (A-Z, a-z) -> italic
+    if (code >= 0x1D608 && code <= 0x1D621) return { ch: String.fromCodePoint(65 + (code - 0x1D608)), style: 'italic' };
+    if (code >= 0x1D622 && code <= 0x1D63B) return { ch: String.fromCodePoint(97 + (code - 0x1D622)), style: 'italic' };
+    // Mathematical Sans-Serif Bold Italic (A-Z, a-z) -> h2
+    if (code >= 0x1D63C && code <= 0x1D655) return { ch: String.fromCodePoint(65 + (code - 0x1D63C)), style: 'bold-italic' };
+    if (code >= 0x1D656 && code <= 0x1D66F) return { ch: String.fromCodePoint(97 + (code - 0x1D656)), style: 'bold-italic' };
+    return { ch, style: null };
+  }
+
   function fbpFormatUnicode(text, mode) {
     if (!text) return '';
     const mapRange = (ch, upperStart, lowerStart, digitStart) => {
@@ -501,28 +529,86 @@
       if (digitStart && code >= 48 && code <= 57) return String.fromCodePoint(digitStart + (code - 48));
       return ch;
     };
-    if (mode === 'bold') {
-      return Array.from(text, (ch) => mapRange(ch, 0x1D5D4, 0x1D5EE, 0x1D7EC)).join('');
-    }
-    if (mode === 'italic') {
-      return Array.from(text, (ch) => mapRange(ch, 0x1D608, 0x1D622, null)).join('');
-    }
+
     if (mode === 'underline') {
-      return Array.from(text, (ch) => (/\s/.test(ch) ? ch : ch + '\u0332')).join('');
+      const chars = Array.from(text);
+      let nonSpace = 0;
+      let underlined = 0;
+      for (let i = 0; i < chars.length; i++) {
+        const ch = chars[i];
+        if (ch === '\u0332' || /\s/.test(ch)) continue;
+        nonSpace++;
+        if (chars[i + 1] === '\u0332') underlined++;
+      }
+      const stripped = text.replace(/\u0332/g, '');
+      // Toggle off when every non-space character is already underlined.
+      if (nonSpace > 0 && underlined === nonSpace) return stripped;
+      return Array.from(stripped, (ch) => (/\s/.test(ch) ? ch : ch + '\u0332')).join('');
     }
-    if (mode === 'h1') {
-      return Array.from(text.toUpperCase(), (ch) => mapRange(ch, 0x1D5D4, 0x1D5EE, 0x1D7EC)).join('');
+
+    if (mode === 'bold' || mode === 'italic' || mode === 'h1' || mode === 'h2') {
+      const styleMap = {
+        bold: 'bold',
+        italic: 'italic',
+        h1: 'serif-bold',
+        h2: 'bold-italic',
+      };
+      const targetStyle = styleMap[mode];
+      const tokens = Array.from(text).filter((ch) => ch !== '\u0332').map(fbpUnmapBoldItalicChar);
+      let targetCount = 0;
+      let convertibleCount = 0;
+      for (const tok of tokens) {
+        const isLetter = /[A-Za-z]/.test(tok.ch);
+        const isDigit = /[0-9]/.test(tok.ch);
+        const convertible = (mode === 'italic' || mode === 'h2') ? isLetter : (isLetter || isDigit);
+        if (!convertible) continue;
+        convertibleCount++;
+        if (tok.style === targetStyle) targetCount++;
+      }
+
+      const plainText = Array.from(text, (ch) => (ch === '\u0332' ? ch : fbpUnmapBoldItalicChar(ch).ch)).join('');
+      // Toggle off to plain text if selection is already fully formatted in this style.
+      if (convertibleCount > 0 && targetCount === convertibleCount) {
+        return plainText;
+      }
+
+      const base = mode === 'h1' ? plainText.toUpperCase() : plainText;
+      return Array.from(base, (ch) => {
+        if (ch === '\u0332') return ch;
+        if (mode === 'italic') return mapRange(ch, 0x1D608, 0x1D622, null);
+        if (mode === 'h1') return mapRange(ch, 0x1D400, 0x1D41A, 0x1D7CE);
+        if (mode === 'h2') return mapRange(ch, 0x1D63C, 0x1D656, 0x1D7EC);
+        return mapRange(ch, 0x1D5D4, 0x1D5EE, 0x1D7EC);
+      }).join('');
     }
-    if (mode === 'h2') {
-      return Array.from(text, (ch) => mapRange(ch, 0x1D5D4, 0x1D5EE, 0x1D7EC)).join('');
-    }
+
     if (mode === 'bullet') {
-      return text.split('\n').map((l) => (l.trim() ? (l.startsWith('• ') ? l : '• ' + l) : l)).join('\n');
+      const lines = text.split('\n');
+      const nonEmpty = lines.filter((l) => l.trim().length > 0);
+      const allBulleted = nonEmpty.length > 0 && nonEmpty.every((l) => /^\s*•\s+/.test(l));
+      if (allBulleted) {
+        return lines.map((l) => l.replace(/^(\s*)•\s+/, '$1')).join('\n');
+      }
+      return lines.map((l) => {
+        if (!l.trim()) return l;
+        return /^\s*•\s+/.test(l) ? l : '• ' + l.replace(/^\d+\.\s+/, '');
+      }).join('\n');
     }
+
     if (mode === 'number') {
+      const lines = text.split('\n');
+      const nonEmpty = lines.filter((l) => l.trim().length > 0);
+      const allNumbered = nonEmpty.length > 0 && nonEmpty.every((l) => /^\s*\d+\.\s+/.test(l));
+      if (allNumbered) {
+        return lines.map((l) => l.replace(/^(\s*)\d+\.\s+/, '$1')).join('\n');
+      }
       let n = 1;
-      return text.split('\n').map((l) => (l.trim() ? `${n++}. ${l.replace(/^\d+\.\s*/, '')}` : l)).join('\n');
+      return lines.map((l) => {
+        if (!l.trim()) return l;
+        return `${n++}. ${l.replace(/^(?:•\s+|\d+\.\s+)/, '')}`;
+      }).join('\n');
     }
+
     return text;
   }
 
@@ -693,6 +779,7 @@
     STORAGE: FBP_STORAGE,
     PROTECTION: FBP_PROTECTION,
     DEFAULT_SETTINGS: FBP_DEFAULT_SETTINGS,
+    DEFAULT_FAST_CONFIG: FBP_DEFAULT_FAST_CONFIG,
     BG_STYLES: FBP_BG_STYLES,
     LISTING_CATEGORIES: FBP_LISTING_CATEGORIES,
     MAX_LISTING_GROUPS: FBP_MAX_LISTING_GROUPS,

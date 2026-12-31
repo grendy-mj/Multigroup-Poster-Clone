@@ -17,14 +17,6 @@
         </div>
       </div>
       <div class="topbar-actions">
-        <button type="button" class="icon-btn" id="btn-ai" title="Connect AI Assistant (MCP)" aria-label="Connect AI Assistant (MCP)">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 22v-5"/>
-            <path d="M9 8V2"/>
-            <path d="M15 8V2"/>
-            <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>
-          </svg>
-        </button>
         <button type="button" class="icon-btn" id="btn-history" title="Post history" aria-label="Post history">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
@@ -73,19 +65,6 @@
     <main class="main">
       <!-- CONTENT TAB -->
       <section id="panel-content" class="panel" role="tabpanel" aria-labelledby="tab-content">
-        <div class="ai-draft-banner" id="ai-draft-banner" hidden>
-          <div class="ai-draft-head">
-            <strong id="ai-draft-title">Pending AI Draft</strong>
-            <span class="status-badge status-scheduled" id="ai-draft-count">1</span>
-          </div>
-          <div class="ai-draft-preview" id="ai-draft-preview"></div>
-          <div class="ai-draft-meta" id="ai-draft-meta"></div>
-          <div class="item-actions">
-            <button type="button" class="pill-btn pill-btn-accent" id="btn-load-ai-draft">Load into composer</button>
-            <button type="button" class="pill-btn btn-danger-outline" id="btn-dismiss-ai-draft">Dismiss</button>
-          </div>
-        </div>
-
         <div class="active-run" id="active-run" hidden>
           <div class="active-run-top">
             <div>
@@ -197,8 +176,8 @@
               <button type="button" class="fmt-btn" data-fmt="bold" title="Bold (Unicode)" aria-label="Bold"><strong>B</strong></button>
               <button type="button" class="fmt-btn" data-fmt="italic" title="Italic (Unicode)" aria-label="Italic"><em>I</em></button>
               <button type="button" class="fmt-btn" data-fmt="underline" title="Underline (Unicode)" aria-label="Underline"><span class="u-glyph">U</span></button>
-              <button type="button" class="fmt-btn" data-fmt="h1" title="Heading 1 (Unicode uppercase bold)" aria-label="Heading 1">H1</button>
-              <button type="button" class="fmt-btn" data-fmt="h2" title="Heading 2 (Unicode bold)" aria-label="Heading 2">H2</button>
+              <button type="button" class="fmt-btn" data-fmt="h1" title="Heading 1 (Unicode serif bold uppercase — Facebook ignores HTML font sizes)" aria-label="Heading 1">H1</button>
+              <button type="button" class="fmt-btn" data-fmt="h2" title="Heading 2 (Unicode bold italic — Facebook ignores HTML font sizes)" aria-label="Heading 2">H2</button>
               <button type="button" class="fmt-btn" data-fmt="bullet" title="Bullet list" aria-label="Bullet list">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
                   <line x1="9" y1="6" x2="20" y2="6"/><line x1="9" y1="12" x2="20" y2="12"/><line x1="9" y1="18" x2="20" y2="18"/>
@@ -373,6 +352,12 @@
               <input type="checkbox" id="background-window">
               <span>Run in background window (keeps active tab untouched)</span>
             </label>
+            <div class="field-label" style="margin-top:8px;">Posting mode</div>
+            <div class="share-mode-row" role="radiogroup" aria-label="Posting mode">
+              <button type="button" class="pill-btn pill-btn-accent" data-posting-mode="safe" role="radio" aria-checked="true">Safe Mode (UI)</button>
+              <button type="button" class="pill-btn" data-posting-mode="fast" role="radio" aria-checked="false">Fast Mode (GraphQL)</button>
+            </div>
+            <div class="pacing-meta" id="fast-mode-note" hidden>Experimental: higher ban risk &amp; needs your live Facebook doc_id in Settings. Auto-falls back to Safe Mode when enabled.</div>
             <div class="pacing-meta" id="pacing-meta">Volume slowdown &amp; batch pauses managed in Settings.</div>
             <div class="strike-box" id="strike-box">
               <div class="strike-summary" id="strike-summary">Account cooldown: Clear (0 strikes)</div>
@@ -666,41 +651,6 @@
         <strong>No image sets yet</strong>
         <p>Attach photos or a video in Content, then save them as a reusable set here.</p>
       </div>
-    </div>
-  </div>
-
-  <!-- MODAL: AI ASSISTANT (MCP) -->
-  <div class="modal-backdrop" id="modal-ai" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ai-title">
-      <div class="modal-head">
-        <div>
-          <h2 id="ai-title">AI Assistant (Local MCP)</h2>
-          <p class="modal-sub">Connect Claude, Cursor, or another MCP client via your local bridge. Drafts always require your confirmation before posting.</p>
-        </div>
-        <button type="button" class="icon-btn icon-btn-sm" data-close-modal="modal-ai" aria-label="Close AI assistant">&times;</button>
-      </div>
-
-      <div class="info-box">
-        <div class="ai-status-row">
-          <span>Status</span>
-          <span class="status-badge status-failed" id="ai-status-badge">Disconnected</span>
-        </div>
-        <div class="field-meta" id="ai-status-meta">Start the bridge: <code>node mcp-server/server.js</code></div>
-      </div>
-
-      <label for="ai-bridge-url" class="field-label">Bridge URL</label>
-      <input type="text" id="ai-bridge-url" class="text-input" placeholder="http://127.0.0.1:4789">
-
-      <label for="ai-pair-code" class="field-label">Pairing code (6 characters printed by bridge)</label>
-      <input type="text" id="ai-pair-code" class="text-input ai-code-input" maxlength="8" placeholder="e.g. A1B2C3">
-
-      <div class="modal-actions-row-3">
-        <button type="button" class="btn-primary btn-compact" id="btn-ai-connect">Connect</button>
-        <button type="button" class="btn-secondary btn-compact" id="btn-ai-sync" disabled>Sync &amp; Check</button>
-        <button type="button" class="pill-btn btn-danger-outline" id="btn-ai-disconnect" disabled>Disconnect</button>
-      </div>
-
-      <p class="wake-note">Never shares Facebook passwords or cookies. Only Setup List names, template titles, schedule summaries, and run status are synced to localhost.</p>
     </div>
   </div>
 
